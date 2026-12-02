@@ -103,6 +103,24 @@ const paymentHandlers = [
     if (upiId === 'invalid@upi') return res(ctx.status(404), ctx.json({ message: 'UPI ID not found' }));
     return res(ctx.status(200), ctx.json({ name: 'Payee Name', upiId }));
   }),
+
+  rest.get(`${BASE}/api/razorpay/config`, (req, res, ctx) => {
+    return res(ctx.status(200), ctx.json({ enabled: true, keyId: 'rzp_test_mock_key' }));
+  }),
+
+  rest.post(`${BASE}/api/razorpay/verify`, (req, res, ctx) => {
+    return res(
+      ctx.status(200),
+      ctx.json({ verified: true, status: 'SUCCESS', message: 'Payment verified successfully' }),
+    );
+  }),
+
+  rest.post(`${BASE}/api/razorpay/fail`, (req, res, ctx) => {
+    return res(
+      ctx.status(200),
+      ctx.json({ updated: true, status: 'FAILED', message: 'Razorpay payment failed' }),
+    );
+  }),
 ];
 
 // ── Fraud handlers ────────────────────────────────────────────────────────────

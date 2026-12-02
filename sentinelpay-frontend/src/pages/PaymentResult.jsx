@@ -45,21 +45,23 @@ const MAX_POLL_ATTEMPTS = 12;   // 12 × 3 s = 36 s maximum
 const POLL_INTERVAL_MS  = 3000;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-const TERMINAL = new Set(['COMPLETE', 'FAILED', 'BLOCKED', 'COMPENSATED', 'CRITICAL']);
+const TERMINAL = new Set(['COMPLETE', 'FAILED', 'BLOCKED', 'COMPENSATED', 'CRITICAL', 'RAZORPAY_PENDING', 'REVIEW']);
 
 function isTerminal(overallStatus) {
   return TERMINAL.has(overallStatus);
 }
 
 function statusMeta(overallStatus, razorpayStatus) {
-  // razorpayStatus = 'success' | 'failed' from URL param (fast path before poll finishes)
-  if (overallStatus === 'COMPLETE')     return { icon: <CheckCircleOutlineIcon sx={{ fontSize: 64, color: 'success.main' }} />, label: 'Payment Successful',  color: 'success' };
-  if (overallStatus === 'BLOCKED')      return { icon: <GppBadOutlinedIcon     sx={{ fontSize: 64, color: 'error.main'   }} />, label: 'Payment Blocked',     color: 'error'   };
-  if (overallStatus === 'FAILED')       return { icon: <CancelOutlinedIcon     sx={{ fontSize: 64, color: 'error.main'   }} />, label: 'Payment Failed',      color: 'error'   };
-  if (overallStatus === 'COMPENSATED')  return { icon: <CheckCircleOutlineIcon sx={{ fontSize: 64, color: 'warning.main' }} />, label: 'Payment Refunded',    color: 'warning' };
-  if (overallStatus === 'CRITICAL')     return { icon: <CancelOutlinedIcon     sx={{ fontSize: 64, color: 'error.main'   }} />, label: 'Settlement Error',    color: 'error'   };
+  // razorpayStatus = 'success' | 'failed' from URL param (fallback if poll fails)
+  if (overallStatus === 'COMPLETE')         return { icon: <CheckCircleOutlineIcon sx={{ fontSize: 64, color: 'success.main' }} />, label: 'Payment Successful',       color: 'success' };
+  if (overallStatus === 'BLOCKED')          return { icon: <GppBadOutlinedIcon     sx={{ fontSize: 64, color: 'error.main'   }} />, label: 'Payment Blocked',          color: 'error'   };
+  if (overallStatus === 'REVIEW')           return { icon: <HourglassTopIcon       sx={{ fontSize: 64, color: 'warning.main' }} />, label: 'Held for Review',          color: 'warning' };
+  if (overallStatus === 'RAZORPAY_PENDING') return { icon: <HourglassTopIcon       sx={{ fontSize: 64, color: 'info.main'    }} />, label: 'Awaiting Razorpay Payment', color: 'info'    };
+  if (overallStatus === 'FAILED')           return { icon: <CancelOutlinedIcon     sx={{ fontSize: 64, color: 'error.main'   }} />, label: 'Payment Failed',           color: 'error'   };
+  if (overallStatus === 'COMPENSATED')      return { icon: <CheckCircleOutlineIcon sx={{ fontSize: 64, color: 'warning.main' }} />, label: 'Payment Refunded',         color: 'warning' };
+  if (overallStatus === 'CRITICAL')         return { icon: <CancelOutlinedIcon     sx={{ fontSize: 64, color: 'error.main'   }} />, label: 'Settlement Error',         color: 'error'   };
 
-  // fallback from URL ?status param while we wait for the poll
+  // fallback from URL ?status param while we wait or when unauthenticated poll fails
   if (razorpayStatus === 'success')     return { icon: <CheckCircleOutlineIcon sx={{ fontSize: 64, color: 'success.main' }} />, label: 'Payment Confirmed',   color: 'success' };
   if (razorpayStatus === 'failed')      return { icon: <CancelOutlinedIcon     sx={{ fontSize: 64, color: 'error.main'   }} />, label: 'Payment Failed',      color: 'error'   };
 
@@ -73,10 +75,7 @@ export default function PaymentResult() {
   const { recordTransaction } = useAppState();
 
   const transactionId  = searchParams.get('transactionId');
-  // NOTE: ?status URL param is intentionally NOT used for display — it can be
-  // 'failed' even when the backend actually succeeded (e.g. ondismiss fires on
-  // dismiss after a successful charge).  The backend poll is the sole source of
-  // truth.  We read it only to keep the variable available for debugging.
+  const urlStatus      = searchParams.get('status');
 
   const [loading,  setLoading]  = useState(true);
   const [result,   setResult]   = useState(null);   // TransactionStatusResponse
@@ -134,8 +133,7 @@ export default function PaymentResult() {
 
   // ── Derived display values ─────────────────────────────────────────────────
   const overallStatus = result?.overallStatus ?? null;
-  // Pass null as second arg — URL ?status is ignored; only backend verdict shown.
-  const { icon, label, color } = statusMeta(overallStatus, null);
+  const { icon, label, color } = statusMeta(overallStatus, pollErr ? urlStatus : null);
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (

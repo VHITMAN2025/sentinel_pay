@@ -153,58 +153,36 @@ public class PaymentProcessorService {
 
         //  Payee not found
         if (payee == null) {
-            fail(event, "Payee not found", null, startMs);
+            fail(event, "Payee not found", null, startMs, "BANK");
             return;
         }
 
         //  Debit fail
         if (!bankServiceClient.debit(payer, event.getAmount(), txId)) {
-            fail(event, "Debit failed", payee, startMs);
+            fail(event, "Debit failed", payee, startMs, "BANK");
             return;
         }
 
         redisService.appendTimeline(txId, "DEBIT_DONE");
 
-        //  Credit fail → Compensation
+        //  Credit fail → Compensation (always bank refund when running bank flow)
         if (!bankServiceClient.credit(payee, event.getAmount(), txId)) {
 
             transition(PaymentStatus.PENDING, PaymentStatus.COMPENSATING, txId);
 
-            saveRecord(buildRecord(event,event.getPaymentMode(), payee)
+            saveRecord(buildRecord(event, "BANK", payee)
                     .paymentStatus(PaymentStatus.COMPENSATING)
                     .failureReason("Credit failed")
                     .completedAt(LocalDateTime.now())
                     .build());
 
-            boolean refundOk;
-            //  HANDLE BOTH BANK + RAZORPAY
-            if ("RAZORPAY".equalsIgnoreCase(event.getPaymentMode())) {
-
-                String paymentId = redisService.getPaymentId(txId);
-
-                if (paymentId == null) {
-                    log.error("[REFUND]  paymentId missing for txId={}", txId);
-                    refundOk = false;
-                } else {
-                    try {
-                        razorpayRefundService.refund(paymentId, event.getAmount().intValue());
-                        refundOk = true;
-                    } catch (Exception e) {
-                        log.error("[REFUND] Razorpay refund failed: {}", e.getMessage());
-                        refundOk = false;
-                    }
-                }
-
-            } else {
-                // BANK REFUND
-                refundOk = bankServiceClient.refund(payer, event.getAmount(), txId);
-            }
+            boolean refundOk = bankServiceClient.refund(payer, event.getAmount(), txId);
 
             if (refundOk) {
 
                 transition(PaymentStatus.COMPENSATING, PaymentStatus.COMPENSATED, txId);
 
-                saveRecord(buildRecord(event, event.getPaymentMode(), payee)
+                saveRecord(buildRecord(event, "BANK", payee)
                         .paymentStatus(PaymentStatus.COMPENSATED)
                         .compensationReason("Refund success")
                         .completedAt(LocalDateTime.now())
@@ -219,7 +197,7 @@ public class PaymentProcessorService {
 
                 transition(PaymentStatus.COMPENSATING, PaymentStatus.COMPENSATION_FAILED, txId);
 
-                saveRecord(buildRecord(event,event.getPaymentMode(), payee)
+                saveRecord(buildRecord(event, "BANK", payee)
                         .paymentStatus(PaymentStatus.COMPENSATION_FAILED)
                         .compensationReason("Refund failed")
                         .completedAt(LocalDateTime.now())
@@ -240,7 +218,7 @@ public class PaymentProcessorService {
 
         transition(PaymentStatus.PENDING, PaymentStatus.SUCCESS, txId);
 
-        saveRecord(buildRecord(event,event.getPaymentMode(), payee)
+        saveRecord(buildRecord(event, "BANK", payee)
                 .paymentStatus(PaymentStatus.SUCCESS)
                 .payerApprovedReview(payerApprovedReview)
                 .completedAt(LocalDateTime.now())
@@ -259,42 +237,44 @@ public class PaymentProcessorService {
     private void processRazorpay(TransactionEvent event, long startMs, String traceId) {
 
         String txId = event.getTransactionId();
+        String payee = bankServiceClient.resolveUserIdByUpiId(event.getPayeeUpiId());
 
         String orderId = razorpayService.createOrder(event);
 
         if (orderId == null) {
-            log.error("Razorpay failed → fallback BANK");
+            log.warn("[PAYMENT] Razorpay unavailable/disabled for txId={} — falling back to BANK mode", txId);
             processBank(event, startMs, traceId, false);
             return;
         }
 
         redisService.saveOrderMapping(orderId, txId);
+        redisService.appendTimeline(txId, "RAZORPAY_ORDER_CREATED");
 
         transition(PaymentStatus.PENDING, PaymentStatus.RAZORPAY_ORDER_CREATED, txId);
 
-        saveRecord(buildRecord(event,event.getPaymentMode(), null)
+        saveRecord(buildRecord(event, "RAZORPAY", payee)
                 .paymentStatus(PaymentStatus.RAZORPAY_ORDER_CREATED)
                 .razorpayOrderId(orderId)
-                .completedAt(LocalDateTime.now())
+                .initiatedAt(LocalDateTime.now())
                 .elapsedMs(elapsed(startMs))
                 .build());
 
         notify(event, "PENDING",
                 " Complete payment via Razorpay",
-                null);
+                payee);
 
-        meterRegistry.counter("payment.success").increment();
+        meterRegistry.counter("payment.razorpay.order_created").increment();
     }
 
     // ================= COMMON =================
 
-    private void fail(TransactionEvent event, String reason, String payee, long startMs) {
+    private void fail(TransactionEvent event, String reason, String payee, long startMs, String mode) {
 
         String txId = event.getTransactionId();
 
         transition(PaymentStatus.PENDING, PaymentStatus.FAILED, txId);
 
-        saveRecord(buildRecord(event,event.getPaymentMode(), payee)
+        saveRecord(buildRecord(event, mode, payee)
                 .paymentStatus(PaymentStatus.FAILED)
                 .failureReason(reason)
                 .completedAt(LocalDateTime.now())

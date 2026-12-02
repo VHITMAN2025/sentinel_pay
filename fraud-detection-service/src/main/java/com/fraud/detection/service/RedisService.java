@@ -506,9 +506,13 @@ public class RedisService {
         return value.toString(); // ✅ SAFE
     }
     // ─────────────────────────────────────────────
-// Razorpay: Mark Payment SUCCESS (Webhook)
+// Razorpay: Mark Payment SUCCESS (Webhook / Verify)
 // ─────────────────────────────────────────────
     public void markPaymentSuccess(String txId) {
+        markPaymentSuccess(txId, null);
+    }
+
+    public void markPaymentSuccess(String txId, String paymentId) {
 
         PaymentRecord record = getPaymentRecord(txId);
 
@@ -519,12 +523,21 @@ public class RedisService {
 
         // 🔒 Idempotency (very important)
         if (record.getPaymentStatus() == PaymentStatus.SUCCESS) {
+            if (paymentId != null && !paymentId.isBlank()
+                    && (record.getRazorpayPaymentId() == null || record.getRazorpayPaymentId().isBlank())) {
+                record.setRazorpayPaymentId(paymentId);
+                savePaymentRecord(record);
+            }
             log.warn("[RAZORPAY] Already SUCCESS txId={}", txId);
             return;
         }
 
         record.setPaymentStatus(PaymentStatus.SUCCESS);
         record.setPaymentMode("RAZORPAY");
+        if (paymentId != null && !paymentId.isBlank()) {
+            record.setRazorpayPaymentId(paymentId);
+        }
+        record.setFailureReason(null);
         record.setCompletedAt(LocalDateTime.now());
         log.info("[TX-TRACE] transactionId={} stage=RAZORPAY_SUCCESS", txId);
         savePaymentRecord(record);
@@ -532,11 +545,21 @@ public class RedisService {
     }
 
     public void markPaymentFailed(String txId) {
+        markPaymentFailed(txId, "Razorpay payment failed");
+    }
+
+    public void markPaymentFailed(String txId, String reason) {
 
         PaymentRecord record = getPaymentRecord(txId);
 
         if (record == null) {
             log.error("[RAZORPAY] PaymentRecord not found for txId={}", txId);
+            return;
+        }
+
+        // Never downgrade an already-succeeded payment to FAILED
+        if (record.getPaymentStatus() == PaymentStatus.SUCCESS) {
+            log.warn("[RAZORPAY] Ignoring failure update for already-SUCCESS txId={}", txId);
             return;
         }
 
@@ -548,15 +571,29 @@ public class RedisService {
 
         record.setPaymentStatus(PaymentStatus.FAILED);
         record.setCompletedAt(LocalDateTime.now());
-        record.setFailureReason("Razorpay payment failed");
+        record.setFailureReason(reason != null && !reason.isBlank() ? reason : "Razorpay payment failed");
 
         savePaymentRecord(record);
 
-        log.warn("[RAZORPAY] Payment marked FAILED txId={}", txId);
+        log.warn("[RAZORPAY] Payment marked FAILED txId={} reason={}", txId, record.getFailureReason());
     }
+
     public void savePaymentId(String txId, String paymentId) {
-        redisTemplate.opsForValue().set("razorpay:payment:" + txId, paymentId);
+        if (txId == null || paymentId == null || paymentId.isBlank()) {
+            return;
+        }
+        try {
+            redisTemplate.opsForValue().set(
+                    "razorpay:payment:" + txId,
+                    paymentId,
+                    fraudRules.getResultTtlHours(),
+                    TimeUnit.HOURS
+            );
+        } catch (Exception e) {
+            log.warn("[RAZORPAY] Failed to save paymentId for txId={}: {}", txId, e.getMessage());
+        }
     }
+
     public String getPaymentId(String txId) {
         Object val = redisTemplate.opsForValue().get("razorpay:payment:" + txId);
         return val != null ? val.toString() : null;

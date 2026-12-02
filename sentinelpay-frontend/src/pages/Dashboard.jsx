@@ -42,13 +42,20 @@ import RiskGauge             from '../components/fraud/RiskGauge';
 import FraudExplanation      from '../components/fraud/FraudExplanation';
 import TransactionTimeline   from '../components/fraud/TransactionTimeline';
 
-import { sendUpiPayment, pollTransactionStatus } from '../api/transactionApi';
+import {
+  sendUpiPayment,
+  pollTransactionStatus,
+  getTransactionStatus,
+  getRazorpayConfig,
+  verifyRazorpayPayment,
+  failRazorpayPayment,
+} from '../api/transactionApi';
 import { fetchFraudResultWithRetry, getReviewDecision, submitReviewDecision } from '../api/fraudApi';
 import { getAccountByUpiId }                       from '../api/bankApi';
 import { createAbortController }                   from '../api/axiosConfig';
 import { formatCurrency, formatDateTime, normalizeTxRecord } from '../utils/formatters';
+import { openRazorpayCheckout }                    from '../utils/razorpay';
 
-const PAYMENT_MODES = ['BANK', 'RAZORPAY'];
 const MERCHANT_CATEGORIES = ['Food', 'Electronics', 'Travel', 'Healthcare', 'Entertainment', 'Utilities', 'Other'];
 const DEMO_SCENARIOS = [
   { value: 'LIVE', label: 'Live detection (automatic context)' },
@@ -127,6 +134,7 @@ export default function Dashboard() {
   const [locationStatus, setLocationStatus] = useState('Using timezone fallback');
   const [demoScenario, setDemoScenario] = useState('LIVE');
   const [paymentError, setPaymentError] = useState('');
+  const [razorpayBusy, setRazorpayBusy] = useState(false);
 
   const handleScenarioChange = (scenarioValue) => {
     setDemoScenario(scenarioValue);
@@ -208,6 +216,132 @@ export default function Dashboard() {
     }
   }, [payeeUpiId]);
 
+  // ── Razorpay Checkout launcher ────────────────────────────────────────────
+  const launchRazorpayCheckout = useCallback(async (txRecord) => {
+    if (!txRecord?.razorpayOrderId) return;
+
+    setRazorpayBusy(true);
+    try {
+      let keyId = txRecord.razorpayKeyId;
+      if (!keyId) {
+        const cfg = await getRazorpayConfig();
+        keyId = cfg?.keyId;
+      }
+
+      if (!keyId) {
+        throw new Error('Razorpay key ID is not configured. Check RAZORPAY_KEY_ID in .env.');
+      }
+
+      await openRazorpayCheckout({
+        keyId,
+        orderId: txRecord.razorpayOrderId,
+        amount: txRecord.amount,
+        transactionId: txRecord.transactionId,
+        payerName: user?.name,
+        payerEmail: user?.email || txRecord.payerEmail,
+        payeeUpiId: txRecord.payeeUpiId,
+        onSuccess: async (rzpResponse) => {
+          setRazorpayBusy(true);
+          try {
+            await verifyRazorpayPayment({
+              transactionId: txRecord.transactionId,
+              razorpay_payment_id: rzpResponse.razorpay_payment_id,
+              razorpay_order_id: rzpResponse.razorpay_order_id,
+              razorpay_signature: rzpResponse.razorpay_signature,
+            });
+            const updatedStatus = await getTransactionStatus(txRecord.transactionId);
+            if (!isMountedRef.current) return;
+            const updatedRecord = normalizeTxRecord(updatedStatus, {
+              transactionId: txRecord.transactionId,
+              userId: txRecord.userId,
+              status: txRecord.fraudStatus,
+              confidenceScore: txRecord.confidenceScore,
+              detectionLayer: txRecord.detectionLayer,
+              reason: txRecord.reason,
+              reviewNotes: txRecord.reviewNotes,
+              analyzedAt: txRecord.analyzedAt,
+            });
+            setResult(updatedRecord);
+            recordTransaction(updatedRecord);
+            toast.success('Razorpay payment verified and completed!');
+          } catch (verifyErr) {
+            if (!isMountedRef.current) return;
+            const msg = verifyErr.response?.data?.message || verifyErr.message || 'Razorpay payment verification failed';
+            setPaymentError(msg);
+            toast.error(msg);
+            try {
+              const latestStatus = await getTransactionStatus(txRecord.transactionId);
+              if (isMountedRef.current) {
+                const updatedRecord = normalizeTxRecord(latestStatus, {
+                  transactionId: txRecord.transactionId,
+                  userId: txRecord.userId,
+                  status: txRecord.fraudStatus,
+                  confidenceScore: txRecord.confidenceScore,
+                  detectionLayer: txRecord.detectionLayer,
+                  reason: txRecord.reason,
+                  reviewNotes: txRecord.reviewNotes,
+                  analyzedAt: txRecord.analyzedAt,
+                });
+                setResult(updatedRecord);
+                recordTransaction(updatedRecord);
+              }
+            } catch {
+              // ignore secondary status fetch failure
+            }
+          } finally {
+            if (isMountedRef.current) setRazorpayBusy(false);
+          }
+        },
+        onFailure: async (failureEvent) => {
+          const reason = failureEvent?.error?.description || 'Razorpay payment failed';
+          try {
+            await failRazorpayPayment({
+              transactionId: txRecord.transactionId,
+              razorpay_order_id: txRecord.razorpayOrderId,
+              reason,
+            });
+            const latestStatus = await getTransactionStatus(txRecord.transactionId);
+            if (isMountedRef.current) {
+              const updatedRecord = normalizeTxRecord(latestStatus, {
+                transactionId: txRecord.transactionId,
+                userId: txRecord.userId,
+                status: txRecord.fraudStatus,
+                confidenceScore: txRecord.confidenceScore,
+                detectionLayer: txRecord.detectionLayer,
+                reason: txRecord.reason,
+                reviewNotes: txRecord.reviewNotes,
+                analyzedAt: txRecord.analyzedAt,
+              });
+              setResult(updatedRecord);
+              recordTransaction(updatedRecord);
+            }
+          } catch {
+            // ignore failure recording error
+          } finally {
+            if (isMountedRef.current) {
+              setRazorpayBusy(false);
+              setPaymentError(reason);
+              toast.error(reason);
+            }
+          }
+        },
+        onDismiss: () => {
+          if (isMountedRef.current) {
+            setRazorpayBusy(false);
+            toast('Razorpay checkout closed. You can complete payment from the result panel.', { icon: '💳' });
+          }
+        },
+      });
+    } catch (err) {
+      if (isMountedRef.current) {
+        setRazorpayBusy(false);
+        const msg = err.response?.data?.message || err.message || 'Unable to launch Razorpay checkout';
+        setPaymentError(msg);
+        toast.error(msg);
+      }
+    }
+  }, [recordTransaction, user?.email, user?.name]);
+
   // ── Submit UPI payment ────────────────────────────────────────────────────
   const onSubmit = async (formData) => {
     setSubmitting(true);
@@ -241,18 +375,9 @@ export default function Dashboard() {
       const txId = resp.transactionId;
       toast.success(`Payment submitted — ID: ${txId}`);
 
-      // ── RAZORPAY: hand off to the hosted Thymeleaf payment page ───────────
-      // The /pay endpoint is served directly by transaction-service (port 8081)
-      // and is NOT routed through Nginx/Gateway — so we redirect the browser
-      // there rather than polling.  PaymentResult.jsx handles status sync after
-      // the user completes (or dismisses) the Razorpay modal.
-      if (formData.paymentMode === 'RAZORPAY') {
-        const paymentBase = process.env.REACT_APP_PAYMENT_PAGE_BASE_URL || 'http://localhost:8081';
-        window.location.href = `${paymentBase}/pay?transactionId=${txId}`;
-        return;   // browser navigates away; skip BANK polling path entirely
-      }
-
       // Step 2: Poll transaction-service until overallStatus leaves PENDING
+      // (For RAZORPAY, this runs fraud detection first and stops at RAZORPAY_PENDING
+      //  when SAFE, or BLOCKED/REVIEW if flagged — or COMPLETE if BANK fallback ran.)
       setPolling(true);
       const txStatus = await pollTransactionStatus(txId, POLL_ATTEMPTS, POLL_INTERVAL);
 
@@ -321,16 +446,19 @@ export default function Dashboard() {
         refreshBalance();
       }
 
-      // Step 6: Toast verdict
+      // Step 6: Toast verdict / launch Razorpay modal when order is ready
       if (txRecord.fraudStatus === 'FRAUD') {
         toast.error('Transaction BLOCKED — fraud detected!');
       } else if (txRecord.fraudStatus === 'REVIEW') {
         toast('Transaction flagged for REVIEW', { icon: '⚠️' });
+      } else if (txRecord.overallStatus === 'RAZORPAY_PENDING' && txRecord.razorpayOrderId) {
+        toast.success('Fraud check passed! Opening Razorpay Checkout…');
+        await launchRazorpayCheckout(txRecord);
       } else if (txRecord.overallStatus === 'COMPLETE') {
         toast.success('Payment completed successfully!');
       }
 
-      reset({ payeeUpiId: '', amount: '', merchantCategory: 'Food', paymentMode: 'BANK' });
+      reset({ payeeUpiId: '', amount: '', merchantCategory: 'Food', paymentMode: 'BANK', upiPin: formData.upiPin || '212006' });
       setPayeeInfo(null);
     } catch (err) {
       if (isMountedRef.current) {
@@ -524,12 +652,16 @@ export default function Dashboard() {
                     control={control}
                     render={({ field }) => (
                       <Select {...field} label="Payment Mode">
-                        {PAYMENT_MODES.map((m) => (
-                          <MenuItem key={m} value={m}>{m}</MenuItem>
-                        ))}
+                        <MenuItem value="BANK">BANK (Simulated Bank Transfer)</MenuItem>
+                        <MenuItem value="RAZORPAY">RAZORPAY (Razorpay Checkout Gateway)</MenuItem>
                       </Select>
                     )}
                   />
+                  <FormHelperText>
+                    {watch('paymentMode') === 'RAZORPAY'
+                      ? 'Runs 3-layer fraud detection first, then opens Razorpay Checkout when SAFE.'
+                      : 'Runs 3-layer fraud detection, then transfers between simulated bank accounts.'}
+                  </FormHelperText>
                 </FormControl>
 
                 {/* 6-Digit UPI PIN */}
@@ -600,6 +732,27 @@ export default function Dashboard() {
                     </Box>
                   </Box>
 
+                  {result.overallStatus === 'RAZORPAY_PENDING' && result.razorpayOrderId && (
+                    <Alert severity="info" sx={{ mx: 3, mt: 2, borderRadius: 2 }}>
+                      <Typography variant="subtitle2" fontWeight={700} gutterBottom>
+                        Fraud check passed — complete payment via Razorpay
+                      </Typography>
+                      <Typography variant="body2" sx={{ mb: 1.5 }}>
+                        Order <strong>{result.razorpayOrderId}</strong> is ready for {formatCurrency(result.amount)}.
+                      </Typography>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        color="primary"
+                        startIcon={razorpayBusy ? <CircularProgress size={16} color="inherit" /> : <PaymentIcon />}
+                        disabled={razorpayBusy}
+                        onClick={() => launchRazorpayCheckout(result)}
+                      >
+                        {razorpayBusy ? 'Processing Razorpay…' : 'Pay with Razorpay'}
+                      </Button>
+                    </Alert>
+                  )}
+
                   {result.fraudStatus === 'REVIEW' && (
                     <Alert severity="warning" sx={{ mx: 3, mt: 2, borderRadius: 2 }}>
                       <Typography variant="subtitle2" fontWeight={700} gutterBottom>
@@ -657,6 +810,8 @@ export default function Dashboard() {
                       {[
                         ['Amount',    formatCurrency(result.amount)],
                         ['Payee',     result.payeeUpiId || '—'],
+                        ...(result.paymentMode ? [['Mode', result.paymentMode]] : []),
+                        ...(result.razorpayPaymentId ? [['Razorpay ID', result.razorpayPaymentId]] : []),
                         ['Settled',   formatDateTime(result.analyzedAt)],
                       ].map(([label, value]) => (
                         <Box key={label} sx={{ mb: 0.5 }}>
@@ -705,6 +860,8 @@ export default function Dashboard() {
                         result={{
                           fraudStatus:    result.fraudStatus,
                           detectionLayer: result.detectionLayer,
+                          paymentMode:    result.paymentMode,
+                          overallStatus:  result.overallStatus,
                         }}
                         loading={false}
                         txId={result.transactionId}

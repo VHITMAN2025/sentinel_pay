@@ -68,6 +68,11 @@ public class PaymentRecord implements Serializable {
     private String razorpayOrderId;
 
     /**
+     * Razorpay payment ID — set once the Razorpay payment is verified or captured.
+     */
+    private String razorpayPaymentId;
+
+    /**
      * Human-readable reason for FAILED or COMPENSATION_FAILED status.
      * Null for SUCCESS, COMPENSATED, SKIPPED.
      */

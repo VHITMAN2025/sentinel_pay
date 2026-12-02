@@ -1,11 +1,16 @@
 package com.fraud.detection.payment;
 
 import com.fraud.common.dto.TransactionEvent;
+import com.razorpay.Order;
 import com.razorpay.RazorpayClient;
+import com.razorpay.RazorpayException;
 import lombok.extern.slf4j.Slf4j;
 import org.json.JSONObject;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 
 /**
  * RazorpayService — server-side Razorpay Order creation.
@@ -14,34 +19,11 @@ import org.springframework.stereotype.Service;
  *   1. Fraud verdict = SAFE
  *   2. paymentMode = "RAZORPAY"
  *
- * This creates a Razorpay Order on the server. The client then completes
- * the payment using Razorpay's frontend SDK with the returned orderId.
+ * Creates a Razorpay Order on the server. The React client (or legacy /pay page)
+ * then completes the payment using Razorpay's Checkout SDK with the returned orderId.
  *
- * ─── Disabled Behaviour ──────────────────────────────────────────────────
- *
- * When {@code razorpay.enabled=false} (default), {@code createOrder()} returns
- * {@code null}. PaymentProcessorService treats a null orderId as a Razorpay
- * failure and falls back to BANK mode automatically.
- *
- * This means paymentMode=RAZORPAY in a non-Razorpay environment silently
- * processes via bank-service — safe, correct, and requires no client change.
- *
- * DO NOT return a simulated/fake order ID when disabled — that would persist
- * a misleading RAZORPAY_ORDER_CREATED status in Redis.
- *
- * ─── Production Enablement ───────────────────────────────────────────────
- *
- * Set all three env vars:
- *   RAZORPAY_ENABLED=true
- *   RAZORPAY_KEY_ID=rzp_live_xxxxx
- *   RAZORPAY_KEY_SECRET=your_secret
- *
- * Also add the Razorpay SDK to fraud-detection-service pom.xml:
- *   <dependency>
- *     <groupId>com.razorpay</groupId>
- *     <artifactId>razorpay-java</artifactId>
- *     <version>1.4.3</version>
- *   </dependency>
+ * When {@code razorpay.enabled=false} or keys are unconfigured, {@code createOrder()}
+ * returns {@code null}, causing PaymentProcessorService to fall back to BANK mode.
  */
 @Slf4j
 @Service
@@ -57,6 +39,21 @@ public class RazorpayService {
     private boolean razorpayEnabled;
 
     private static final String CURRENCY = "INR";
+    private static final int MAX_RECEIPT_LENGTH = 40;
+
+    public boolean isEnabled() {
+        return razorpayEnabled;
+    }
+
+    public boolean isConfigured() {
+        return razorpayEnabled
+                && !isPlaceholder(razorpayKeyId)
+                && !isPlaceholder(razorpayKeySecret);
+    }
+
+    public String getKeyId() {
+        return isPlaceholder(razorpayKeyId) ? "" : razorpayKeyId;
+    }
 
     /**
      * Create a Razorpay order for the given SAFE-verified transaction.
@@ -64,10 +61,8 @@ public class RazorpayService {
      * @param event SAFE-verified TransactionEvent from PaymentProcessorService
      * @return Razorpay order ID (e.g. "order_xxxxx") on success,
      *         {@code null} if disabled, misconfigured, or SDK call failed.
-     *         A null return causes PaymentProcessorService to fall back to BANK mode.
      */
     public String createOrder(TransactionEvent event) {
-        // ── Disabled: return null → PaymentProcessorService falls back to BANK ──
         if (!razorpayEnabled) {
             log.info("[RAZORPAY] Disabled (razorpay.enabled=false) — "
                     + "returning null to trigger BANK fallback. txId={}",
@@ -75,73 +70,66 @@ public class RazorpayService {
             return null;
         }
 
-        // ── Misconfigured: keys absent ────────────────────────────────────────
-        if (razorpayKeyId.isBlank() || razorpayKeySecret.isBlank()) {
-            log.error("[RAZORPAY] API keys not configured. "
-                    + "Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET env vars. txId={}",
+        if (isPlaceholder(razorpayKeyId) || isPlaceholder(razorpayKeySecret)) {
+            log.error("[RAZORPAY] API keys not configured (missing or placeholder). "
+                    + "Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in .env. txId={}",
                     event.getTransactionId());
             return null;
         }
 
-        try {
-            // Dynamic class loading — avoids compile-time dependency when SDK is absent.
-            // If SDK is absent, ClassNotFoundException is caught and null is returned.
-            Class<?> razorpayClientClass = Class.forName("com.razorpay.RazorpayClient");
-            Object razorpayClient = razorpayClientClass
-                    .getConstructor(String.class, String.class)
-                    .newInstance(razorpayKeyId, razorpayKeySecret);
+        if (event.getAmount() == null || event.getAmount().compareTo(BigDecimal.ZERO) <= 0) {
+            log.error("[RAZORPAY] Invalid amount={} for txId={}",
+                    event.getAmount(), event.getTransactionId());
+            return null;
+        }
 
-            // Amount in paise (1 INR = 100 paise)
-            int amountInPaise = event.getAmount()
-                    .multiply(java.math.BigDecimal.valueOf(100)).intValue();
+        try {
+            RazorpayClient razorpayClient = createRazorpayClient();
+
+            long amountInPaise = event.getAmount()
+                    .multiply(BigDecimal.valueOf(100))
+                    .setScale(0, RoundingMode.HALF_UP)
+                    .longValueExact();
+
+            String txId = event.getTransactionId();
+            String receipt = (txId != null && txId.length() > MAX_RECEIPT_LENGTH)
+                    ? txId.substring(0, MAX_RECEIPT_LENGTH)
+                    : txId;
+
+            JSONObject notes = new JSONObject();
+            notes.put("transactionId", txId);
+            if (event.getPayeeUpiId() != null) notes.put("payeeUpiId", event.getPayeeUpiId());
+            if (event.getPayerUserId() != null) notes.put("payerEmail", event.getPayerUserId());
 
             JSONObject orderRequest = new JSONObject();
-            orderRequest.put("amount",   amountInPaise);
+            orderRequest.put("amount", amountInPaise);
             orderRequest.put("currency", CURRENCY);
-            orderRequest.put("receipt",  event.getTransactionId());
+            orderRequest.put("receipt", receipt);
+            orderRequest.put("notes", notes);
 
-            Object orders = razorpayClientClass
-                    .getField("orders")   // FIELD not method
-                    .get(razorpayClient);
-            Object order  = orders.getClass()
-                    .getMethod("create", JSONObject.class)
-                    .invoke(orders, orderRequest);
+            Order order = razorpayClient.orders.create(orderRequest);
+            String orderId = order.get("id").toString();
 
-            String orderId = order.getClass()
-                    .getMethod("get", String.class)
-                    .invoke(order, "id")
-                    .toString();
-
-            log.info("[RAZORPAY] ✓ Order created: orderId={} txId={} amount={} INR",
-                    orderId, event.getTransactionId(), event.getAmount());
+            log.info("[RAZORPAY] ✓ Order created: orderId={} txId={} amount={} INR ({} paise)",
+                    orderId, txId, event.getAmount(), amountInPaise);
             return orderId;
 
-        } catch (ClassNotFoundException e) {
-            log.error("[RAZORPAY] SDK not on classpath — add com.razorpay:razorpay-java:1.4.3 "
-                    + "to fraud-detection-service pom.xml. txId={}", event.getTransactionId());
-            return null;
         } catch (Exception e) {
             log.error("[RAZORPAY] ✗ Order creation failed for txId={}: {}",
                     event.getTransactionId(), e.getMessage(), e);
             return null;
         }
     }
-    public void refund(String paymentId) {
-        try {
-            RazorpayClient client = new RazorpayClient(
-                    razorpayKeyId,
-                    razorpayKeySecret
-            );
 
-            JSONObject request = new JSONObject();
-            request.put("amount", 100); // optional
+    protected RazorpayClient createRazorpayClient() throws RazorpayException {
+        return new RazorpayClient(razorpayKeyId, razorpayKeySecret);
+    }
 
-            client.payments.refund(paymentId, request);
-
-            log.info("[RAZORPAY] Refund triggered for paymentId={}", paymentId);
-
-        } catch (Exception e) {
-            log.error("[RAZORPAY] Refund failed {}", e.getMessage());
-        }
+    public static boolean isPlaceholder(String value) {
+        return value == null
+                || value.isBlank()
+                || "not-configured".equalsIgnoreCase(value)
+                || value.startsWith("rzp_test_your_")
+                || value.startsWith("your_razorpay_");
     }
 }

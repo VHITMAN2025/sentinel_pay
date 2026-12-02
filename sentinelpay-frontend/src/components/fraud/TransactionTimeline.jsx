@@ -73,8 +73,14 @@ function deriveStates(result, loading) {
   }
 
   // Use normalized field `fraudStatus` — never raw backend `status`
-  const { fraudStatus } = result;
+  const { fraudStatus, overallStatus } = result;
   if (fraudStatus === 'SAFE') {
+    if (overallStatus === 'RAZORPAY_PENDING') {
+      return ['done', 'done', 'done', 'active', 'pending'];
+    }
+    if (overallStatus === 'FAILED' || overallStatus === 'BLOCKED') {
+      return ['done', 'done', 'done', 'blocked', 'blocked'];
+    }
     return ['done', 'done', 'done', 'done', 'done'];
   }
   if (fraudStatus === 'FRAUD') {
@@ -121,9 +127,13 @@ function FraudSubLayers({ detectionLayer, fraudStatus }) {
 
 // ── Steps definition ──────────────────────────────────────────────────────────
 function buildSteps(result, loading) {
-  const states       = deriveStates(result, loading);
+  const states         = deriveStates(result, loading);
   const detectionLayer = result?.detectionLayer;
   const fraudStatus    = result?.fraudStatus;  // normalized field — never raw `status`
+  const paymentMode    = result?.paymentMode;
+  const overallStatus  = result?.overallStatus;
+
+  const isRazorpay = paymentMode === 'RAZORPAY';
 
   return [
     {
@@ -148,14 +158,24 @@ function buildSteps(result, loading) {
       extra:   result ? <FraudSubLayers detectionLayer={detectionLayer} fraudStatus={fraudStatus} /> : null,
     },
     {
-      label:   'Bank Processing',
+      label:   isRazorpay ? 'Razorpay Gateway' : 'Bank Processing',
       state:   states[3],
       icon:    <AccountBalanceIcon />,
-      content: states[3] === 'done'
-        ? 'Bank service confirmed debit and credit.'
-        : states[3] === 'pending' && fraudStatus === 'FRAUD'
-        ? 'Skipped — transaction was blocked before reaching bank.'
-        : 'Awaiting bank service confirmation.',
+      content: isRazorpay
+        ? (states[3] === 'done'
+          ? 'Razorpay payment verified and captured.'
+          : states[3] === 'active'
+          ? 'Razorpay order created — complete payment in the Razorpay checkout modal.'
+          : states[3] === 'blocked' && fraudStatus === 'SAFE'
+          ? 'Razorpay payment failed or was cancelled.'
+          : states[3] === 'pending' && fraudStatus === 'FRAUD'
+          ? 'Skipped — transaction was blocked before creating a Razorpay order.'
+          : 'Awaiting Razorpay checkout completion.')
+        : (states[3] === 'done'
+          ? 'Bank service confirmed debit and credit.'
+          : states[3] === 'pending' && fraudStatus === 'FRAUD'
+          ? 'Skipped — transaction was blocked before reaching bank.'
+          : 'Awaiting bank service confirmation.'),
     },
     {
       label:   'Final Verdict',
@@ -163,6 +183,10 @@ function buildSteps(result, loading) {
       icon:    <TaskAltIcon />,
       content: !result
         ? 'Awaiting fraud analysis result…'
+        : overallStatus === 'RAZORPAY_PENDING'
+        ? 'Fraud check passed. Complete the Razorpay checkout modal to finish payment.'
+        : overallStatus === 'FAILED'
+        ? 'Payment failed. Funds were not captured.'
         : fraudStatus === 'SAFE'
         ? 'Transaction completed successfully. Funds transferred.'
         : fraudStatus === 'FRAUD'

@@ -74,6 +74,41 @@ export const sendUpiPayment = async (payload) => {
 };
 
 /**
+ * Fetch public Razorpay client configuration (enabled flag and publishable keyId).
+ */
+export const getRazorpayConfig = async () => {
+  const { data } = await apiClient.get('/api/razorpay/config');
+  return data;
+};
+
+/**
+ * Verify a completed Razorpay Checkout payment signature on the backend.
+ * @param {{
+ *   transactionId: string,
+ *   razorpay_payment_id: string,
+ *   razorpay_order_id: string,
+ *   razorpay_signature: string
+ * }} payload
+ */
+export const verifyRazorpayPayment = async (payload) => {
+  const { data } = await apiClient.post('/api/razorpay/verify', payload);
+  return data;
+};
+
+/**
+ * Record a client-side Razorpay payment.failed event on the backend.
+ * @param {{
+ *   transactionId: string,
+ *   razorpay_order_id: string,
+ *   reason?: string
+ * }} payload
+ */
+export const failRazorpayPayment = async (payload) => {
+  const { data } = await apiClient.post('/api/razorpay/fail', payload);
+  return data;
+};
+
+/**
  * Poll until a transaction reaches a terminal state (non-PENDING overallStatus).
  * Retries every `intervalMs` up to `maxAttempts` times.
  *

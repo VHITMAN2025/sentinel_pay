@@ -117,8 +117,17 @@ export const normalizeTxRecord = (txStatus, fraudResult) => {
     userId:          fr.userId          || tx.userId           || null,
 
     // ── Payment details ─────────────────────────────────────────────────────
-    amount:          tx.amount          ?? fr.amount           ?? 0,
-    payeeUpiId:      tx.payeeUpiId      || fr.payeeUpiId       || null,
+    amount:               tx.amount               ?? fr.amount           ?? 0,
+    payeeUpiId:           tx.payeeUpiId           || fr.payeeUpiId       || null,
+    payerEmail:           tx.payerEmail           || null,
+    payeeEmail:           tx.payeeEmail           || null,
+    paymentMode:          tx.paymentMode          || null,
+    paymentStatus:        tx.paymentStatus        || null,
+    razorpayOrderId:      tx.razorpayOrderId      || null,
+    razorpayPaymentId:    tx.razorpayPaymentId    || null,
+    razorpayKeyId:        tx.razorpayKeyId        || null,
+    paymentFailureReason: tx.paymentFailureReason || null,
+    compensationReason:   tx.compensationReason   || null,
 
     // ── Fraud verdict ────────────────────────────────────────────────────────
     // FraudResult.status is the authoritative source; txStatus.fraudStatus is the fallback.

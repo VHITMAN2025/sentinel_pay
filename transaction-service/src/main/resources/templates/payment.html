@@ -98,89 +98,83 @@
     const orderId     = /*[[${orderId}]]*/ "";
     const amount      = /*[[${amount}]]*/ 0;
     const frontendUrl = /*[[${frontendUrl}]]*/ "http://localhost:3001";
+    const payerEmail  = /*[[${payerEmail}]]*/ "";
+    const payeeUpiId  = /*[[${payeeUpiId}]]*/ "";
 
     // ─── Razorpay options ─────────────────────────────────────────────────────
     var options = {
         key:      /*[[${rzpKey}]]*/ "",
-
-        /*
-         * amount (paise) — required by the Razorpay SDK for proper initialisation
-         * even when order_id is provided.  Without this field certain SDK builds
-         * silently skip modal creation and fire ondismiss immediately, causing the
-         * browser to land on /payment-result?status=failed before the user ever
-         * sees the payment UI.
-         */
-        amount:   amount * 100,
-
+        amount:   Math.round(Number(amount) * 100),
         currency: /*[[${currency}]]*/ "INR",
         name:     "SentinelPay",
+        description: payeeUpiId ? ("UPI Payment to " + payeeUpiId) : "SentinelPay UPI Payment",
         order_id: orderId,
+        prefill: {
+            email: payerEmail || undefined
+        },
+        notes: {
+            transactionId: txnId,
+            payeeUpiId: payeeUpiId
+        },
 
-        /*
-         * handler — called by the Razorpay SDK ONLY after the user completes
-         * payment inside the modal.  Sends the three Razorpay tokens to the
-         * backend via fetch (application/x-www-form-urlencoded so they bind to
-         * the existing @RequestParam signature without any backend change), then
-         * navigates to the React payment-result page.
-         */
         handler: function (response) {
-            console.log("🔐 Razorpay payment complete — sending verify request", response);
-
-            const params = new URLSearchParams({
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_order_id:   response.razorpay_order_id,
-                razorpay_signature:  response.razorpay_signature,
-                transactionId:       txnId
-            });
-
             fetch(frontendUrl + "/api/razorpay/verify", {
                 method:  "POST",
-                headers: { "Content-Type": "application/x-www-form-urlencoded" },
-                body:    params.toString()
+                headers: { "Content-Type": "application/json" },
+                body:    JSON.stringify({
+                    razorpay_payment_id: response.razorpay_payment_id,
+                    razorpay_order_id:   response.razorpay_order_id,
+                    razorpay_signature:  response.razorpay_signature,
+                    transactionId:       txnId
+                })
             })
-            .then(function () {
-                console.log("✅ Verification complete — redirecting");
-                window.location.href =
-                    frontendUrl + "/payment-result?transactionId=" + txnId + "&status=success";
+            .then(function (res) {
+                if (!res.ok) {
+                    throw new Error("Verification failed");
+                }
+                return res.json();
             })
-            .catch(function (err) {
-                console.error("❌ Verification request failed", err);
+            .then(function (data) {
+                var statusParam = data && data.verified ? "success" : "failed";
                 window.location.href =
-                    frontendUrl + "/payment-result?transactionId=" + txnId + "&status=failed";
+                    frontendUrl + "/payment-result?transactionId=" + encodeURIComponent(txnId) + "&status=" + statusParam;
+            })
+            .catch(function () {
+                window.location.href =
+                    frontendUrl + "/payment-result?transactionId=" + encodeURIComponent(txnId) + "&status=failed";
             });
         },
 
-        /*
-         * ondismiss — fired when the user explicitly closes the Razorpay modal
-         * (clicks the ✕ button) WITHOUT completing payment.  We redirect to the
-         * result page so the user gets feedback rather than being left on the blank
-         * payment page.  PaymentResult.jsx will poll the backend for the real
-         * status and show the authoritative result.
-         *
-         * ⚠️  Do NOT replace this with alert() — if the SDK fails to open the modal
-         * (e.g. due to a bad key or network error), ondismiss fires immediately and
-         * an alert() would leave the user stuck on a dead page with no recovery path.
-         */
         modal: {
             ondismiss: function () {
-                console.warn("⚠️ Razorpay modal dismissed — redirecting to result page");
                 window.location.href =
-                    frontendUrl + "/payment-result?transactionId=" + txnId + "&status=failed";
+                    frontendUrl + "/payment-result?transactionId=" + encodeURIComponent(txnId) + "&status=failed";
             }
         }
     };
 
     // ─── Button handler ───────────────────────────────────────────────────────
     document.getElementById('payBtn').onclick = function () {
-
-        console.log("Pay button clicked — orderId:", orderId, "| options:", options);
-
         if (!orderId || orderId === "null" || orderId === "") {
             alert("⚠️ Order not ready yet. Please wait a moment and refresh.");
             return;
         }
 
         const rzp = new Razorpay(options);
+        rzp.on('payment.failed', function (resp) {
+            fetch(frontendUrl + "/api/razorpay/fail", {
+                method:  "POST",
+                headers: { "Content-Type": "application/json" },
+                body:    JSON.stringify({
+                    transactionId: txnId,
+                    razorpay_order_id: orderId,
+                    reason: (resp && resp.error && resp.error.description) || "Razorpay payment failed"
+                })
+            }).finally(function () {
+                window.location.href =
+                    frontendUrl + "/payment-result?transactionId=" + encodeURIComponent(txnId) + "&status=failed";
+            });
+        });
         rzp.open();
     };
 </script>

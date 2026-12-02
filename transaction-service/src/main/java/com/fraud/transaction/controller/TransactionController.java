@@ -9,6 +9,7 @@ import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.server.ResponseStatusException;
@@ -45,6 +46,9 @@ public class TransactionController {
 
     @Autowired private TransactionService transactionService;
     @Autowired private FraudServiceClient fraudServiceClient;
+
+    @Value("${razorpay.key-id:not-configured}")
+    private String razorpayKeyId;
 
     // ── Submit Transaction ─────────────────────────
     @PostMapping
@@ -133,8 +137,17 @@ public class TransactionController {
             String paymentMode = safeStr(paymentRecord, "paymentMode");
             BigDecimal amount = safeBigDecimal(paymentRecord, "amount");
             String razorpayOrderId = safeStr(paymentRecord, "razorpayOrderId");
+            String razorpayPaymentId = safeStr(paymentRecord, "razorpayPaymentId");
             String paymentFailureReason = safeStr(paymentRecord, "failureReason");
             String compensationReason = safeStr(paymentRecord, "compensationReason");
+
+            String publicRazorpayKey = (razorpayOrderId != null
+                    && razorpayKeyId != null
+                    && !razorpayKeyId.isBlank()
+                    && !"not-configured".equalsIgnoreCase(razorpayKeyId)
+                    && !razorpayKeyId.startsWith("rzp_test_your_"))
+                    ? razorpayKeyId
+                    : null;
 
             String overall = switch (paymentStatus) {
                 case "SUCCESS" -> "COMPLETE";
@@ -155,6 +168,8 @@ public class TransactionController {
                     .payeeEmail(payeeEmail)
                     .payeeUpiId(payeeUpiId)
                     .razorpayOrderId(razorpayOrderId)
+                    .razorpayPaymentId(razorpayPaymentId)
+                    .razorpayKeyId(publicRazorpayKey)
                     .paymentFailureReason(paymentFailureReason)
                     .compensationReason(compensationReason)
                     .message("REVIEW".equals(fraudStatus) && "SUCCESS".equals(paymentStatus)

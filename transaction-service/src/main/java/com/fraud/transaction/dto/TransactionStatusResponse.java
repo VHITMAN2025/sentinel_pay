@@ -51,6 +51,8 @@ public class TransactionStatusResponse {
     private String     payeeEmail;          // null if payment aborted before resolution
     private String     payeeUpiId;
     private String     razorpayOrderId;     // non-null when paymentStatus=RAZORPAY_ORDER_CREATED
+    private String     razorpayPaymentId;   // non-null after Razorpay verify/capture
+    private String     razorpayKeyId;       // publishable Razorpay key for checkout modal
     private String     paymentFailureReason;// non-null on FAILED/COMPENSATED/COMPENSATION_FAILED
     private String     compensationReason;  // non-null on COMPENSATED/COMPENSATION_FAILED
 
