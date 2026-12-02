@@ -31,6 +31,7 @@ razorpay:
   # are injected via docker-compose environment block from .env.
   key-id: ${RAZORPAY_KEY_ID:not-configured}
   key-secret: ${RAZORPAY_KEY_SECRET:not-configured}
+  webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
 
 # Frontend base URL — used to redirect the browser after Razorpay payment verification.
 # In Docker: set FRONTEND_URL env var (see docker-compose.yml).

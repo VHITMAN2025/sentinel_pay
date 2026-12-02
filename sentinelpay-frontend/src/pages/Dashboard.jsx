@@ -62,7 +62,7 @@ const DEMO_SCENARIOS = [
   { value: 'TYPOSQUATTING', label: 'Demo: Brand Typosquatting (amazonn@upi)' },
   { value: 'PHISHING', label: 'Demo: Phishing Impersonation (amazon_refund@upi)' },
   { value: 'MULE_SURGE', label: 'Demo: Mule Velocity Surge (mule_receiver@upi)' },
-  { value: 'COLD_START_HIGH', label: 'Demo: Cold-Start High Inflow (fresh_payee@upi - ₹15,000)' },
+  { value: 'COLD_START_HIGH', label: 'Demo: Cold-Start High Inflow (fresh_payee@upi - ₹7,500)' },
   { value: 'NEW_DEVICE', label: 'Demo: Device anomaly (REVIEW)' },
   { value: 'REMOTE_LOCATION', label: 'Demo: Remote location (London, UK)' },
 ];
@@ -153,7 +153,7 @@ export default function Dashboard() {
       setValue('merchantCategory', 'Other');
     } else if (scenarioValue === 'COLD_START_HIGH') {
       setValue('payeeUpiId', 'fresh_payee@upi');
-      setValue('amount', '15000');
+      setValue('amount', '7500');
       setValue('merchantCategory', 'Electronics');
     } else if (scenarioValue === 'LIVE') {
       setValue('payeeUpiId', '');

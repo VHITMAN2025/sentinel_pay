@@ -95,6 +95,15 @@ function deriveStates(result, loading) {
 
 // ── Sub-layer chips for the Fraud Analysis step ───────────────────────────────
 function FraudSubLayers({ detectionLayer, fraudStatus }) {
+  const layer1Keys = new Set([
+    'RULE_BASED',
+    'UPI_PHISHING_DETECTOR',
+    'MULE_SURGE_DETECTOR',
+    'COLD_START_DETECTOR',
+    'ADMIN_BLOCKLIST',
+  ]);
+  const normalizedLayer = layer1Keys.has(detectionLayer) ? 'RULE_BASED' : detectionLayer;
+
   const layers = [
     { key: 'RULE_BASED',     label: 'Rule Engine',  icon: '📏' },
     { key: 'REDIS_HISTORY',  label: 'History Check',icon: '📊' },
@@ -105,7 +114,7 @@ function FraudSubLayers({ detectionLayer, fraudStatus }) {
   return (
     <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.5 }}>
       {layers.map(({ key, label, icon }) => {
-        const isActive = detectionLayer === key;
+        const isActive = normalizedLayer === key;
         const color    = isActive
           ? (fraudStatus === 'SAFE' ? 'success' : fraudStatus === 'FRAUD' ? 'error' : 'warning')
           : 'default';

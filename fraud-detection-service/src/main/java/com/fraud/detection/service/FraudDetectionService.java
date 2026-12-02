@@ -216,6 +216,24 @@ public class FraudDetectionService {
      */
     private FraudResult applyRules(TransactionEvent event, UserTransactionHistory existingHistory) {
 
+        // ── Rule 0: UPI Phishing & Brand Typosquatting (Technique 1) ───
+        // Evaluated before amount-based REVIEW so phishing is always hard-blocked as FRAUD.
+        if (event.getPayeeUpiId() != null && !event.getPayeeUpiId().isBlank() && upiPhishingDetector != null) {
+            UpiPhishingDetector.PhishingCheckResult phishingCheck =
+                    upiPhishingDetector.checkPayeeUpi(event.getPayeeUpiId());
+            if (phishingCheck.isFlagged()) {
+                log.warn("[RULE ENGINE] PHISHING FRAUD — Transaction: {} | Payee: {} | Reason: {}",
+                        event.getTransactionId(), event.getPayeeUpiId(), phishingCheck.getReason());
+
+                return buildResult(event,
+                        FraudStatus.FRAUD,
+                        phishingCheck.getReason(),
+                        phishingCheck.getConfidenceScore(),
+                        "UPI_PHISHING_DETECTOR",
+                        "Phishing & brand impersonation attempt detected via fuzzy string matching and heuristics.");
+            }
+        }
+
         // ── Rule 1: High Amount Threshold ──────────────────────────────
         BigDecimal effectiveThreshold = fraudRules.getHighAmountThreshold();
         Map<String, Object> dyn = redisService.getDynamicRules();
@@ -283,55 +301,38 @@ public class FraudDetectionService {
                     null);
         }
 
-        // ── Rule 4: UPI Phishing & Brand Typosquatting (Technique 1) ───
-        if (event.getPayeeUpiId() != null && !event.getPayeeUpiId().isBlank() && upiPhishingDetector != null) {
-            UpiPhishingDetector.PhishingCheckResult phishingCheck =
-                    upiPhishingDetector.checkPayeeUpi(event.getPayeeUpiId());
-            if (phishingCheck.isFlagged()) {
-                log.warn("[RULE ENGINE] PHISHING FRAUD — Transaction: {} | Payee: {} | Reason: {}",
-                        event.getTransactionId(), event.getPayeeUpiId(), phishingCheck.getReason());
-
-                return buildResult(event,
-                        FraudStatus.FRAUD,
-                        phishingCheck.getReason(),
-                        phishingCheck.getConfidenceScore(),
-                        "UPI_PHISHING_DETECTOR",
-                        "Phishing & brand impersonation attempt detected via fuzzy string matching and heuristics.");
-            }
-        }
-
         // ── Rule 5: Payee Cold-Start Surge & Mule Account (Technique 3) ─
         if (event.getPayeeUpiId() != null && !event.getPayeeUpiId().isBlank() && redisService != null) {
             com.fraud.detection.model.PayeeStats payeeStats = redisService.getPayeeStats(event.getPayeeUpiId());
-            if (payeeStats != null) {
-                int recentHourlyCount = payeeStats.getRecentTimestamps() != null ? payeeStats.getRecentTimestamps().size() : 0;
-                int lifetimeCount = payeeStats.getTotalReceivedCount();
+            int recentHourlyCount = (payeeStats != null && payeeStats.getRecentTimestamps() != null)
+                    ? payeeStats.getRecentTimestamps().size()
+                    : 0;
+            int lifetimeCount = payeeStats != null ? payeeStats.getTotalReceivedCount() : 0;
 
-                // Mule Surge: Cold-start payee receiving high velocity (> 3 payments in last hour)
-                if (lifetimeCount <= 5 && recentHourlyCount >= 3) {
-                    log.warn("[RULE ENGINE] MULE SURGE — Payee: {} | Lifetime: {} | RecentHour: {}",
-                            event.getPayeeUpiId(), lifetimeCount, recentHourlyCount);
-                    return buildResult(event,
-                            FraudStatus.FRAUD,
-                            String.format("Cold-start payee velocity surge detected for '%s' (%d rapid payments in 1 hour on a newly active account). Flagged as money mule activity.",
-                                    event.getPayeeUpiId(), recentHourlyCount + 1),
-                            0.90,
-                            "MULE_SURGE_DETECTOR",
-                            "Rapid incoming velocity surge on an account with little or no prior history indicates mule aggregation.");
-                }
+            // Mule Surge: Cold-start payee receiving high velocity (> 3 payments in last hour)
+            if (payeeStats != null && lifetimeCount <= 5 && recentHourlyCount >= 3) {
+                log.warn("[RULE ENGINE] MULE SURGE — Payee: {} | Lifetime: {} | RecentHour: {}",
+                        event.getPayeeUpiId(), lifetimeCount, recentHourlyCount);
+                return buildResult(event,
+                        FraudStatus.FRAUD,
+                        String.format("Cold-start payee velocity surge detected for '%s' (%d rapid payments in 1 hour on a newly active account). Flagged as money mule activity.",
+                                event.getPayeeUpiId(), recentHourlyCount + 1),
+                        0.90,
+                        "MULE_SURGE_DETECTOR",
+                        "Rapid incoming velocity surge on an account with little or no prior history indicates mule aggregation.");
+            }
 
-                // Cold-Start High Value Inflow: Payee with <= 1 prior transaction receiving > ₹5,000
-                if (lifetimeCount <= 1 && event.getAmount() != null && event.getAmount().compareTo(new BigDecimal("5000.00")) > 0) {
-                    log.warn("[RULE ENGINE] COLD-START INFLOW — Payee: {} | Amount: {}",
-                            event.getPayeeUpiId(), event.getAmount());
-                    return buildResult(event,
-                            FraudStatus.REVIEW,
-                            String.format("Payee '%s' is a new cold-start account receiving a large first-time payment of %.2f INR (> 5,000 INR threshold). Requires payer confirmation.",
-                                    event.getPayeeUpiId(), event.getAmount()),
-                            0.75,
-                            "COLD_START_DETECTOR",
-                            "Verify the recipient identity before confirming payment to a newly active account.");
-                }
+            // Cold-Start High Value Inflow: Payee with <= 1 prior transaction receiving > ₹5,000
+            if (lifetimeCount <= 1 && event.getAmount() != null && event.getAmount().compareTo(new BigDecimal("5000.00")) > 0) {
+                log.warn("[RULE ENGINE] COLD-START INFLOW — Payee: {} | Amount: {}",
+                        event.getPayeeUpiId(), event.getAmount());
+                return buildResult(event,
+                        FraudStatus.REVIEW,
+                        String.format("Payee '%s' is a new cold-start account receiving a large first-time payment of %.2f INR (> 5,000 INR threshold). Requires payer confirmation.",
+                                event.getPayeeUpiId(), event.getAmount()),
+                        0.75,
+                        "COLD_START_DETECTOR",
+                        "Verify the recipient identity before confirming payment to a newly active account.");
             }
         }
 

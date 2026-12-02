@@ -9,9 +9,9 @@ RUN npm install
 COPY . .
 
 # REACT_APP_* vars are baked into the JS bundle at build time by CRA.
-# Explicitly set the API base URL so the browser calls localhost:3001 (Nginx),
-# which proxies internally to fraud-api-gateway:8085.
-ARG  REACT_APP_API_BASE_URL=http://localhost:3001
+# Default to empty string so browser requests are same-origin (/auth/*, /api/*, /bank/*),
+# which works on localhost:3001, 127.0.0.1:3001, or any host IP via Nginx reverse proxy.
+ARG  REACT_APP_API_BASE_URL=
 ENV  REACT_APP_API_BASE_URL=$REACT_APP_API_BASE_URL
 
 RUN npm run build

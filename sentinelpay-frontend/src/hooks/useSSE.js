@@ -25,7 +25,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 
 const TOKEN_KEY   = process.env.REACT_APP_TOKEN_KEY || 'sentinelpay_token';
-const BASE_URL    = process.env.REACT_APP_API_BASE_URL || 'http://localhost:8085';
+const BASE_URL    = process.env.REACT_APP_API_BASE_URL !== undefined
+  ? process.env.REACT_APP_API_BASE_URL
+  : 'http://localhost:8085';
 const SSE_TIMEOUT = 5_000;   // ms to wait for first message before considering failed
 
 /**

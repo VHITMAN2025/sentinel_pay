@@ -159,11 +159,15 @@ export const normalizeTxRecord = (txStatus, fraudResult) => {
  */
 export const detectionLayerLabel = (layer) => {
   switch (layer) {
-    case 'RULE_BASED':    return 'Rule Engine';
-    case 'REDIS_HISTORY': return 'Behaviour History';
-    case 'AI':            return 'AI (Gemini)';
-    case 'AI_FALLBACK':   return 'AI Fallback';
-    case 'LOCAL_FALLBACK': return 'Local Risk Engine';
-    default:              return layer || '—';
+    case 'RULE_BASED':            return 'Rule Engine';
+    case 'UPI_PHISHING_DETECTOR': return 'UPI Phishing & Typosquatting';
+    case 'MULE_SURGE_DETECTOR':   return 'Mule Surge Detector';
+    case 'COLD_START_DETECTOR':   return 'Cold-Start Inflow Guard';
+    case 'ADMIN_BLOCKLIST':       return 'Admin Blocklist';
+    case 'REDIS_HISTORY':         return 'Behaviour History';
+    case 'AI':                    return 'AI (Gemini)';
+    case 'AI_FALLBACK':           return 'AI Fallback';
+    case 'LOCAL_FALLBACK':        return 'Local Risk Engine';
+    default:                      return layer || '—';
   }
 };

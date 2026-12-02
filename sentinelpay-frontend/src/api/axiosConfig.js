@@ -15,7 +15,9 @@ import axios from 'axios';
 import axiosRetry from 'axios-retry';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
-const BASE_URL      = process.env.REACT_APP_API_BASE_URL   || 'http://localhost:8085';
+const BASE_URL      = process.env.REACT_APP_API_BASE_URL !== undefined
+  ? process.env.REACT_APP_API_BASE_URL
+  : 'http://localhost:8085';
 const TOKEN_KEY     = process.env.REACT_APP_TOKEN_KEY      || 'sentinelpay_token';
 const REFRESH_KEY   = 'sentinelpay_refresh_token';
 const RETRY_COUNT   = parseInt(process.env.REACT_APP_RETRY_COUNT    || '3', 10);

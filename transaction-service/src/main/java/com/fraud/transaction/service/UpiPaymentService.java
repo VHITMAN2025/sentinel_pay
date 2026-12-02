@@ -41,6 +41,7 @@ public class UpiPaymentService {
     private final KafkaProducerService        kafkaProducerService;
     private final BankServiceValidationClient bankValidationClient;
     private final RateLimitService            rateLimitService;
+    private final UpiPhishingPreCheck         upiPhishingPreCheck;
 
     /**
      * Initiate a UPI payment by publishing a TransactionEvent to Kafka.
@@ -68,10 +69,17 @@ public class UpiPaymentService {
 
         // ── Pre-flight 2: Payee UPI ID validation ──────────────────────────────
         if (!bankValidationClient.isUpiIdRegistered(request.getPayeeUpiId())) {
-            log.warn("[UPI-SERVICE] Payee UPI ID not registered — payer={} payeeUpiId={}",
-                    payerEmail, request.getPayeeUpiId());
-            throw new TransactionException(
-                "Payee UPI ID is not registered: " + request.getPayeeUpiId());
+            if (upiPhishingPreCheck != null
+                    && upiPhishingPreCheck.isSuspectedPhishingOrTyposquatting(request.getPayeeUpiId())) {
+                log.warn("[UPI-SERVICE] Unregistered phishing/typosquatting UPI '{}' — "
+                        + "routing to fraud-detection pipeline for FRAUD verdict. payer={}",
+                        request.getPayeeUpiId(), payerEmail);
+            } else {
+                log.warn("[UPI-SERVICE] Payee UPI ID not registered — payer={} payeeUpiId={}",
+                        payerEmail, request.getPayeeUpiId());
+                throw new TransactionException(
+                    "Payee UPI ID is not registered: " + request.getPayeeUpiId());
+            }
         }
 
         // ── Build TransactionEvent ─────────────────────────────────────────────
