@@ -11,6 +11,7 @@ services:
     environment:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
+      KAFKA_HEAP_OPTS: "-Xms128m -Xmx256m"
     ports:
       - "2181:2181"
     volumes:
@@ -23,8 +24,8 @@ services:
       test: ["CMD", "cub", "zk-ready", "localhost:2181", "5"]
       interval: 10s
       timeout: 8s
-      retries: 5
-      start_period: 20s
+      retries: 8
+      start_period: 30s
     networks:
       - fraud-network
 
@@ -65,18 +66,18 @@ services:
       KAFKA_LOG_RETENTION_HOURS: 168
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
 
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
       # FIX: Use the Confluent cub (Confluent Utility Belt) tool which IS available
-      # in cp-kafka:7.5.0. kafka-topics binary also exists but requires broker
-      # to be fully up. cub kafka-ready is the canonical approach.
-      test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list"]
+      # in cp-kafka:7.5.0 without spawning a separate JVM every 15s.
+      test: ["CMD", "cub", "kafka-ready", "-b", "localhost:9092", "1", "5"]
       interval: 15s
       timeout: 10s
-      retries: 8
-      start_period: 30s
+      retries: 12
+      start_period: 60s
     networks:
       - fraud-network
 
@@ -197,6 +198,7 @@ services:
       - "8084:8084"
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
       MYSQL_HOST: ${MYSQL_HOST:-mysql}
       MYSQL_PORT: ${MYSQL_PORT:-3306}
       MYSQL_USER: ${MYSQL_USER}
@@ -219,6 +221,7 @@ services:
       - "8083:8083"
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
       MYSQL_HOST: ${MYSQL_HOST:-mysql}
       MYSQL_PORT: ${MYSQL_PORT:-3306}
       MYSQL_USER: ${MYSQL_USER}
@@ -246,6 +249,7 @@ services:
       - "8081:8081"
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
       KAFKA_TOPIC_TRANSACTIONS: ${KAFKA_TOPIC_TRANSACTIONS}
       REDIS_HOST: ${REDIS_HOST}
@@ -276,6 +280,7 @@ services:
       - "8082:8082"
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx384m"
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
       KAFKA_TOPIC_TRANSACTIONS: ${KAFKA_TOPIC_TRANSACTIONS}
       KAFKA_TOPIC_DLQ: ${KAFKA_TOPIC_DLQ}
@@ -313,6 +318,7 @@ services:
       - "8086:8086"
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
       KAFKA_TOPIC_NOTIFICATIONS: ${KAFKA_TOPIC_NOTIFICATIONS}
       EMAIL_USERNAME: ${EMAIL_USERNAME}
@@ -339,6 +345,7 @@ services:
       - "8085:8085"
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx256m"
       JWT_SECRET: ${JWT_SECRET}
       AUTH_SERVICE_URL: ${AUTH_SERVICE_URL}
       TRANSACTION_SERVICE_URL: ${TRANSACTION_SERVICE_URL}
