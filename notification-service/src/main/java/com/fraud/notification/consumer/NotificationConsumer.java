@@ -23,8 +23,6 @@ public class NotificationConsumer {
             containerFactory = "kafkaListenerContainerFactory"
     )
     public void consume(NotificationEvent event) {
-
-        // TraceId (for log correlation)
         String traceId = MDC.get("traceId");
         if (traceId == null || traceId.isBlank()) {
             traceId = "NO_TRACE-" + event.getTransactionId();
@@ -33,10 +31,7 @@ public class NotificationConsumer {
         log.info("[NOTIFICATION] traceId={} Received → {}", traceId, event);
 
         try {
-            // Null-safe handling
             String status = event.getStatus() != null ? event.getStatus() : "INFO";
-            String amount = event.getAmount() != null ? String.valueOf(event.getAmount()) : "0";
-            String message = event.getMessage() != null ? event.getMessage() : "Transaction update";
             String email = event.getUserEmail();
 
             if (email == null || email.isBlank()) {
@@ -45,17 +40,12 @@ public class NotificationConsumer {
                 return;
             }
 
-            // Build HTML email
-            String html = templateBuilder.build(status, amount, message);
+            String subject = resolveSubject(status, event.getTransactionId());
+            String html = templateBuilder.buildEventEmail(event);
 
-            // Send email
-            emailService.sendHtml(
-                    email,
-                    " UPI Transaction Notification",
-                    html
-            );
-
-            log.info("[NOTIFICATION] traceId={} Email sent successfully to {}", traceId, email);
+            emailService.sendHtml(email, subject, html);
+            log.info("[NOTIFICATION] traceId={} Notification processed for {} (subject='{}')",
+                    traceId, email, subject);
 
         } catch (Exception e) {
             log.error("[NOTIFICATION] traceId={} Email sending failed for txId={} error={}",
@@ -64,5 +54,16 @@ public class NotificationConsumer {
                     e.getMessage()
             );
         }
+    }
+
+    private String resolveSubject(String status, String referenceId) {
+        return switch (status) {
+            case "ADMIN_REQUEST" -> "[SentinelPay Admin Alert] New User Request (" + referenceId + ")";
+            case "REQUEST_APPROVED" -> "[SentinelPay] Your Admin Request Was Approved (" + referenceId + ")";
+            case "REQUEST_REJECTED" -> "[SentinelPay] Update on Your Admin Request (" + referenceId + ")";
+            case "FRAUD", "BLOCKED" -> "[SentinelPay Security Alert] Suspicious Transaction Blocked";
+            case "REVIEW" -> "[SentinelPay Review] Transaction Held for Verification";
+            default -> "[SentinelPay] UPI Transaction Notification (" + status + ")";
+        };
     }
 }

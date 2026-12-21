@@ -8,7 +8,7 @@ import { useForm } from 'react-hook-form';
 import {
   Box, Card, CardContent, TextField, Button,
   Typography, Link, InputAdornment, IconButton,
-  CircularProgress, Alert, LinearProgress, Tooltip,
+  CircularProgress, Alert, LinearProgress, Tooltip, Divider,
 } from '@mui/material';
 import Visibility    from '@mui/icons-material/Visibility';
 import VisibilityOff from '@mui/icons-material/VisibilityOff';
@@ -17,6 +17,7 @@ import InfoOutlined  from '@mui/icons-material/InfoOutlined';
 import DOMPurify     from 'dompurify';
 import toast         from 'react-hot-toast';
 import { useAuth }   from '../context/AuthContext';
+import GoogleSignInButton from '../components/auth/GoogleSignInButton';
 
 // ── Password strength ─────────────────────────────────────────────────────────
 function passwordStrength(pwd = '') {
@@ -192,6 +193,12 @@ export default function Register() {
                 {loading ? <CircularProgress size={24} color="inherit" /> : 'Create account'}
               </Button>
             </Box>
+
+            <Divider sx={{ my: 2.5 }}>
+              <Typography variant="caption" color="text.secondary" fontWeight={600}>OR</Typography>
+            </Divider>
+
+            <GoogleSignInButton mode="signup" onError={setApiError} />
           </CardContent>
         </Card>
 

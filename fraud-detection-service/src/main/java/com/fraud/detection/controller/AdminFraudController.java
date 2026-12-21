@@ -7,12 +7,12 @@ import com.fraud.detection.model.PaymentRecord;
 import com.fraud.detection.model.ReviewDecision;
 import com.fraud.detection.model.ReviewDecisionRequest;
 import com.fraud.detection.payment.PaymentProcessorService;
+import com.fraud.detection.security.AdminAuthorizationHelper;
 import com.fraud.detection.service.RedisService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -22,11 +22,25 @@ import java.util.*;
 @Slf4j
 @RestController
 @RequestMapping("/api/admin/fraud")
-@RequiredArgsConstructor
 public class AdminFraudController {
 
     private final RedisService redisService;
     private final PaymentProcessorService paymentProcessorService;
+    private final AdminAuthorizationHelper adminAuthHelper;
+
+    @Autowired
+    public AdminFraudController(RedisService redisService,
+                                PaymentProcessorService paymentProcessorService,
+                                AdminAuthorizationHelper adminAuthHelper) {
+        this.redisService = redisService;
+        this.paymentProcessorService = paymentProcessorService;
+        this.adminAuthHelper = adminAuthHelper;
+    }
+
+    public AdminFraudController(RedisService redisService,
+                                PaymentProcessorService paymentProcessorService) {
+        this(redisService, paymentProcessorService, new AdminAuthorizationHelper());
+    }
 
     // ─── Stats ───────────────────────────────────────────────────────────────
 
@@ -225,14 +239,10 @@ public class AdminFraudController {
     }
 
     private boolean isAdmin(String email, String role) {
-        return "karthik@gmail.com".equalsIgnoreCase(email) && "ROLE_ADMIN".equals(role);
+        return adminAuthHelper.isAdmin(email, role);
     }
 
     private ResponseEntity<?> forbiddenResponse() {
-        return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                .body(Map.of(
-                        "error", "Forbidden",
-                        "message", "Access restricted: Only karthik@gmail.com has administrative privileges."
-                ));
+        return adminAuthHelper.forbiddenResponse();
     }
 }

@@ -7,6 +7,7 @@ import com.fraud.common.dto.FraudResult;
 import com.fraud.common.dto.TransactionEvent;
 import com.fraud.detection.config.FraudRulesProperties;
 import com.fraud.detection.dto.PendingReviewTransactionResponse;
+import com.fraud.detection.model.AdminSupportRequest;
 import com.fraud.detection.model.PaymentRecord;
 import com.fraud.detection.model.PaymentStatus;
 import com.fraud.detection.model.ReviewDecision;
@@ -73,6 +74,7 @@ public class RedisService {
     private static final String PAYMENT_KEY_PREFIX  = "payment:record:";
     private static final String TIMELINE_KEY_PREFIX = "tx:timeline:";
     private static final String PAYEE_STATS_PREFIX  = "payee:stats:";
+    private static final String SUPPORT_REQ_PREFIX  = "admin:request:";
 
     private static final long HISTORY_TTL_HOURS = 24;
 
@@ -696,6 +698,7 @@ public class RedisService {
 
         if (rules.isEmpty()) {
             rules.put("highAmountThreshold", fraudRules.getHighAmountThreshold());
+            rules.put("dailyAmountLimit", fraudRules.getDailyAmountLimit());
             rules.put("highRiskScoreCutoff", 0.70);
             rules.put("reviewScoreCutoff", 0.40);
             rules.put("maxTxPerMinute", 5);
@@ -861,5 +864,63 @@ public class RedisService {
             log.warn("[REDIS][PAYEE] Failed to record stats for {}: {}", payeeUpiId, e.getMessage());
         }
         return stats;
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    //  NAMESPACE 6 — User-to-Admin Support Requests & Notification Alerts
+    // ══════════════════════════════════════════════════════════════════════
+
+    public AdminSupportRequest saveSupportRequest(AdminSupportRequest request) {
+        if (request == null || request.getId() == null) return request;
+        String key = SUPPORT_REQ_PREFIX + request.getId();
+        try {
+            redisTemplate.opsForValue().set(key, request, 30, TimeUnit.DAYS);
+        } catch (Exception e) {
+            log.warn("[REDIS][REQUEST] Failed to save request {}: {}", request.getId(), e.getMessage());
+        }
+        return request;
+    }
+
+    public AdminSupportRequest getSupportRequest(String requestId) {
+        if (requestId == null || requestId.isBlank()) return null;
+        try {
+            Object val = redisTemplate.opsForValue().get(SUPPORT_REQ_PREFIX + requestId);
+            if (val == null) return null;
+            return objectMapper.convertValue(val, AdminSupportRequest.class);
+        } catch (Exception e) {
+            log.warn("[REDIS][REQUEST] Failed to read request {}: {}", requestId, e.getMessage());
+            return null;
+        }
+    }
+
+    public List<AdminSupportRequest> getAllSupportRequests() {
+        List<AdminSupportRequest> list = new ArrayList<>();
+        try {
+            Set<String> keys = redisTemplate.keys(SUPPORT_REQ_PREFIX + "*");
+            if (keys != null) {
+                for (String key : keys) {
+                    try {
+                        Object val = redisTemplate.opsForValue().get(key);
+                        if (val != null) {
+                            list.add(objectMapper.convertValue(val, AdminSupportRequest.class));
+                        }
+                    } catch (Exception ignored) {}
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[REDIS][REQUEST] Failed to list support requests: {}", e.getMessage());
+        }
+        list.sort(Comparator.comparing(
+                AdminSupportRequest::getCreatedAt,
+                Comparator.nullsLast(Comparator.reverseOrder())));
+        return list;
+    }
+
+    public List<AdminSupportRequest> getSupportRequestsByUser(String requesterEmail) {
+        if (requesterEmail == null || requesterEmail.isBlank()) return Collections.emptyList();
+        String normalized = requesterEmail.trim().toLowerCase();
+        return getAllSupportRequests().stream()
+                .filter(r -> r.getRequesterEmail() != null && r.getRequesterEmail().trim().toLowerCase().equals(normalized))
+                .toList();
     }
 }

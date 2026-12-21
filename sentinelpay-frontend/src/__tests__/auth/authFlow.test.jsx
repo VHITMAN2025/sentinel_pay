@@ -161,4 +161,42 @@ describe('AuthContext — hydration', () => {
     expect(screen.getByTestId('auth-status')).toHaveTextContent('logged-in');
     expect(screen.getByTestId('user-name')).toHaveTextContent('Test User');
   });
+
+  test.each([
+    'karthik@gmail.com',
+    'thoranika@gmail.com',
+    'deepika@gmail.com',
+  ])('recognizes configured admin email %s with ROLE_ADMIN as admin', (adminEmail) => {
+    const validPayload = btoa(JSON.stringify({ sub: adminEmail, exp: 9999999999, roles: ['ROLE_ADMIN'] }));
+    const fakeToken    = `header.${validPayload}.sig`;
+    const user         = { name: 'Admin User', email: adminEmail, upiId: 'admin@upi', role: 'ADMIN' };
+    localStorage.setItem('sentinelpay_token', fakeToken);
+    localStorage.setItem('sentinelpay_user',  JSON.stringify(user));
+
+    renderWithAuth(<AuthConsumer />);
+
+    expect(screen.getByTestId('auth-status')).toHaveTextContent('logged-in');
+    expect(screen.getByTestId('is-admin')).toHaveTextContent('yes');
+  });
+
+  test('loginWithGoogle() persists session and sets authenticated user', async () => {
+    function GoogleConsumer() {
+      const { isAuthenticated, user, loginWithGoogle } = useAuth();
+      return (
+        <div>
+          <div data-testid="g-status">{isAuthenticated ? 'yes' : 'no'}</div>
+          <div data-testid="g-email">{user?.email || ''}</div>
+          <button onClick={() => loginWithGoogle('google-id-token-123')}>Google Login</button>
+        </div>
+      );
+    }
+
+    renderWithAuth(<GoogleConsumer />);
+    await userEvent.click(screen.getByText('Google Login'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('g-status')).toHaveTextContent('yes');
+    });
+    expect(screen.getByTestId('g-email')).toHaveTextContent(FIXTURES.user.email);
+  });
 });

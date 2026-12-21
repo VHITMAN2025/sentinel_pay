@@ -19,6 +19,7 @@ import SecurityIcon   from '@mui/icons-material/Security';
 import DOMPurify      from 'dompurify';
 import toast          from 'react-hot-toast';
 import { useAuth }    from '../context/AuthContext';
+import GoogleSignInButton from '../components/auth/GoogleSignInButton';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PWD_PATTERN   = /^(?=.*[0-9]).{6,}$/;
@@ -140,6 +141,12 @@ export default function Login() {
                 {loading ? <CircularProgress size={24} color="inherit" /> : 'Sign in'}
               </Button>
             </Box>
+
+            <Divider sx={{ my: 2.5 }}>
+              <Typography variant="caption" color="text.secondary" fontWeight={600}>OR</Typography>
+            </Divider>
+
+            <GoogleSignInButton mode="signin" onError={setApiError} />
 
             <Divider sx={{ my: 3 }}>
               <Typography variant="caption" color="text.secondary">Security info</Typography>

@@ -5,6 +5,7 @@ import com.fraud.auth.repository.UserRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -12,8 +13,10 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -24,18 +27,31 @@ public class AdminUserController {
 
     private final UserRepository userRepository;
 
+    @Value("${admin.emails:karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com}")
+    private String adminEmailsConfig = "karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com";
+
+    private boolean isAdmin(String userEmail, String userRole) {
+        if (userEmail == null || !"ROLE_ADMIN".equals(userRole)) return false;
+        Set<String> allowed = Arrays.stream(adminEmailsConfig.split(","))
+                .map(String::trim)
+                .map(String::toLowerCase)
+                .filter(s -> !s.isBlank())
+                .collect(Collectors.toSet());
+        return allowed.contains(userEmail.trim().toLowerCase());
+    }
+
     @GetMapping
     public ResponseEntity<?> getAllUsers(
             @RequestHeader(value = "X-User-Email", required = false) String userEmail,
             @RequestHeader(value = "X-User-Role", required = false) String userRole,
             HttpServletRequest request) {
 
-        if (!"karthik@gmail.com".equalsIgnoreCase(userEmail) || !"ROLE_ADMIN".equals(userRole)) {
+        if (!isAdmin(userEmail, userRole)) {
             log.warn("[ADMIN-USER-CTRL] Unauthorized access attempt: email={} role={}", userEmail, userRole);
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
                     .body(Map.of(
                             "error", "Forbidden",
-                            "message", "Access restricted: Only karthik@gmail.com has administrative privileges."
+                            "message", "Access restricted: Administrator privileges required."
                     ));
         }
 

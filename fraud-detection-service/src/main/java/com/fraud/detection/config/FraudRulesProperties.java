@@ -57,6 +57,15 @@ public class FraudRulesProperties {
     @DecimalMin(value = "1.0", message = "high-amount-threshold must be at least 1")
     private BigDecimal highAmountThreshold = new BigDecimal("10000");
 
+    /**
+     * Standard NPCI P2P UPI 24-hour per-transaction & cumulative daily cap (INR).
+     *
+     * Default: 100000 INR (₹1,00,000)
+     */
+    @NotNull(message = "daily-amount-limit must be configured")
+    @DecimalMin(value = "1.0", message = "daily-amount-limit must be at least 1")
+    private BigDecimal dailyAmountLimit = new BigDecimal("100000");
+
     // ─── Frequency Rules ───────────────────────────────────────────────────
 
     /**

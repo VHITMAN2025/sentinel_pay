@@ -1,6 +1,7 @@
 package com.fraud.auth.controller;
 
 import com.fraud.auth.dto.AuthResponse;
+import com.fraud.auth.dto.GoogleAuthRequest;
 import com.fraud.auth.dto.LoginRequest;
 import com.fraud.auth.dto.RegisterRequest;
 import com.fraud.auth.service.AuthService;
@@ -101,6 +102,36 @@ public class AuthController {
             return ResponseEntity.ok(response);
         } catch (IllegalArgumentException e) {
             log.warn("[AUTH-CTRL] Token refresh failed: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    // ─── Google OAuth ─────────────────────────────────────────────────────────
+
+    /**
+     * GET /auth/google-config — returns non-secret Google Client ID config for frontend GIS button.
+     */
+    @GetMapping("/google-config")
+    public ResponseEntity<Map<String, Object>> googleConfig() {
+        return ResponseEntity.ok(authService.getGoogleConfig());
+    }
+
+    /**
+     * POST /auth/google — verify Google ID token, register user/admin + bank account if new, issue JWT.
+     */
+    @PostMapping("/google")
+    public ResponseEntity<?> googleLogin(@Valid @RequestBody GoogleAuthRequest request) {
+        log.info("[AUTH-CTRL] Google Sign-In request received");
+        try {
+            AuthResponse response = authService.googleLogin(request.getIdToken());
+            return ResponseEntity.ok(response);
+        } catch (IllegalStateException e) {
+            log.warn("[AUTH-CTRL] Google Sign-In not configured: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("error", e.getMessage()));
+        } catch (IllegalArgumentException e) {
+            log.warn("[AUTH-CTRL] Google Sign-In failed: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(Map.of("error", e.getMessage()));
         }

@@ -66,7 +66,8 @@ export default function AdminRoute() {
             Access Restricted
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Administrative access is strictly restricted to administrator <strong>karthik@gmail.com</strong>.
+            Administrative access is strictly restricted to authorized SentinelPay administrators
+            (<strong>karthik@gmail.com</strong>, <strong>thoranika@gmail.com</strong>, <strong>deepika@gmail.com</strong>).
           </Typography>
           <Typography variant="caption" sx={{ bgcolor: 'action.hover', px: 2, py: 1, borderRadius: 1 }}>
             Signed in as: <strong>{user?.email || 'Unknown'}</strong>

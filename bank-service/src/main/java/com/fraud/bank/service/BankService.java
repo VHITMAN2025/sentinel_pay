@@ -514,6 +514,17 @@ public class BankService {
     }
 
     @Transactional
+    public AccountResponse unlockUpiPin(String accountNumber) {
+        BankAccount account = accountRepository.findByAccountNumber(accountNumber)
+                .orElseThrow(() -> new AccountNotFoundException("Account not found: " + accountNumber));
+        account.setFailedPinAttempts(0);
+        account.setPinLockedUntil(null);
+        accountRepository.save(account);
+        log.info("[ADMIN-BANK] UPI PIN lockout cleared for account {}", accountNumber);
+        return toAccountResponse(account, "UPI PIN lock cleared");
+    }
+
+    @Transactional
     public AccountResponse adjustBalance(String accountNumber, BigDecimal amount, String type, String reason) {
         BankAccount account = accountRepository.findByAccountNumber(accountNumber)
                 .orElseThrow(() -> new AccountNotFoundException("Account not found: " + accountNumber));

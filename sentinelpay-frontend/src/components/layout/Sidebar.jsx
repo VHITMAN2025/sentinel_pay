@@ -19,6 +19,7 @@ import PersonIcon       from '@mui/icons-material/Person';
 import SecurityIcon     from '@mui/icons-material/Security';
 import AdminPanelIcon   from '@mui/icons-material/AdminPanelSettings';
 import BarChartIcon     from '@mui/icons-material/BarChart';
+import SupportAgentIcon from '@mui/icons-material/SupportAgent';
 import LogoutIcon       from '@mui/icons-material/Logout';
 import { useAuth }      from '../../context/AuthContext';
 import { useAppState }  from '../../context/AppStateContext';
@@ -41,8 +42,9 @@ function DrawerContent({ onClose }) {
         </Badge>
       ),
     },
-    { label: 'Analytics', path: '/analytics', icon: <BarChartIcon /> },
-    { label: 'Profile',   path: '/profile',   icon: <PersonIcon /> },
+    { label: 'Analytics',     path: '/analytics', icon: <BarChartIcon /> },
+    { label: 'Request Admin', path: '/support',   icon: <SupportAgentIcon /> },
+    { label: 'Profile',       path: '/profile',   icon: <PersonIcon /> },
     ...(isAdmin ? [{ label: 'Admin Portal', path: '/admin', icon: <AdminPanelIcon />, adminOnly: true }] : []),
   ], [unreadAlerts, isAdmin]);
 

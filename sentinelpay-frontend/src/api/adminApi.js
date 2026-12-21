@@ -2,7 +2,7 @@
  * adminApi.js — Centralised API client for SentinelPay Admin Portal
  *
  * All endpoints are routed through the API Gateway with JWT Bearer tokens
- * and strictly validated for karthik@gmail.com and ROLE_ADMIN.
+ * and validated for authorized SentinelPay administrators with ROLE_ADMIN.
  */
 
 import apiClient from './axiosConfig';
@@ -84,5 +84,25 @@ export async function removeFromBlocklist(item) {
 
 export async function getAdminAuditLogs() {
   const { data } = await apiClient.get('/api/admin/fraud/audit-logs');
+  return data;
+}
+
+export async function unlockAccountUpiPin(accountNumber) {
+  const { data } = await apiClient.post(`/api/admin/bank/accounts/${encodeURIComponent(accountNumber)}/unlock-pin`);
+  return data;
+}
+
+export async function getAdminSupportRequests() {
+  const { data } = await apiClient.get('/api/admin/fraud/requests');
+  return data;
+}
+
+export async function resolveAdminSupportRequest(requestId, payload = {}) {
+  const { data } = await apiClient.post(`/api/admin/fraud/requests/${encodeURIComponent(requestId)}/resolve`, payload);
+  return data;
+}
+
+export async function rejectAdminSupportRequest(requestId, payload = {}) {
+  const { data } = await apiClient.post(`/api/admin/fraud/requests/${encodeURIComponent(requestId)}/reject`, payload);
   return data;
 }

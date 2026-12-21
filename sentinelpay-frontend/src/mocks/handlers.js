@@ -87,6 +87,20 @@ const authHandlers = [
       ctx.json({ token: FIXTURES.user.token, refreshToken: 'new-refresh-token' }),
     );
   }),
+
+  rest.get(`${BASE}/auth/google-config`, (req, res, ctx) => {
+    return res(
+      ctx.status(200),
+      ctx.json({ enabled: false, clientId: '' }),
+    );
+  }),
+
+  rest.post(`${BASE}/auth/google`, (req, res, ctx) => {
+    return res(
+      ctx.status(200),
+      ctx.json({ ...FIXTURES.user, message: 'Google sign-in successful' }),
+    );
+  }),
 ];
 
 // ── UPI / Payment handlers ────────────────────────────────────────────────────
@@ -142,6 +156,30 @@ const fraudHandlers = [
 
   rest.post(`${BASE}/api/fraud/analyze`, (req, res, ctx) => {
     return res(ctx.status(200), ctx.json(FIXTURES.fraudResult.safe));
+  }),
+
+  rest.post(`${BASE}/api/fraud/requests`, async (req, res, ctx) => {
+    const body = await req.json();
+    return res(
+      ctx.status(201),
+      ctx.json({
+        id: 'REQ-TEST0001',
+        requesterEmail: FIXTURES.user.email,
+        requesterName: body.requesterName || FIXTURES.user.name,
+        requesterUpiId: body.requesterUpiId || FIXTURES.user.upiId,
+        actionType: body.actionType,
+        status: 'PENDING',
+        subject: body.subject,
+        reason: body.reason,
+        accountNumber: body.accountNumber || null,
+        amount: body.amount || null,
+        createdAt: new Date().toISOString(),
+      }),
+    );
+  }),
+
+  rest.get(`${BASE}/api/fraud/requests/my`, (req, res, ctx) => {
+    return res(ctx.status(200), ctx.json([]));
   }),
 ];
 

@@ -21,8 +21,11 @@ import reactor.core.publisher.Mono;
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.Date;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * JwtAuthFilter — Spring Cloud Gateway GlobalFilter (Polish v3)
@@ -57,6 +60,21 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
 
     @Value("${jwt.secret}")
     private String jwtSecret;
+
+    @Value("${admin.emails:karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com}")
+    private String adminEmailsConfig = "karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com";
+
+    private boolean isAuthorizedAdmin(String email, String role) {
+        if (email == null || !"ROLE_ADMIN".equals(role)) {
+            return false;
+        }
+        Set<String> allowedAdmins = Arrays.stream(adminEmailsConfig.split(","))
+                .map(String::trim)
+                .map(String::toLowerCase)
+                .filter(s -> !s.isBlank())
+                .collect(Collectors.toSet());
+        return allowedAdmins.contains(email.trim().toLowerCase());
+    }
 
     // ── Path Allow-list ───────────────────────────────────────────────────────
 
@@ -119,10 +137,10 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         // 4b. Strict Admin Authorization Check
         String role = extractRoleFromToken(token);
         if (path.startsWith("/api/admin/") || path.startsWith("/admin/")) {
-            if (!"karthik@gmail.com".equalsIgnoreCase(email) || !"ROLE_ADMIN".equals(role)) {
+            if (!isAuthorizedAdmin(email, role)) {
                 log.warn("[JWT-FILTER] FORBIDDEN admin access attempt: email={} role={} path={}", email, role, path);
                 return rejectForbidden(exchange, traceId,
-                        "Forbidden: Only karthik@gmail.com has administrative access.", path);
+                        "Forbidden: Only authorized SentinelPay administrators have administrative access.", path);
             }
         }
 

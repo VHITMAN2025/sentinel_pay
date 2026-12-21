@@ -203,6 +203,7 @@ services:
       MYSQL_PORT: ${MYSQL_PORT:-3306}
       MYSQL_USER: ${MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com}
     networks:
       - fraud-network
 
@@ -216,7 +217,7 @@ services:
       mysql:
         condition: service_healthy
       bank-service:
-        condition: service_started
+        condition: service_healthy
     ports:
       - "8083:8083"
     environment:
@@ -226,9 +227,12 @@ services:
       MYSQL_PORT: ${MYSQL_PORT:-3306}
       MYSQL_USER: ${MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com}
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS}
       BANK_SERVICE_URL: ${BANK_SERVICE_URL}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com}
     networks:
       - fraud-network
 
@@ -297,11 +301,13 @@ services:
       # Redirect destination after Razorpay payment verification (browser-visible URL)
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3001}
       FRAUD_HIGH_AMOUNT_THRESHOLD: ${FRAUD_HIGH_AMOUNT_THRESHOLD:-10000}
+      FRAUD_DAILY_AMOUNT_LIMIT: ${FRAUD_DAILY_AMOUNT_LIMIT:-100000}
       FRAUD_MAX_TX_PER_DAY: ${FRAUD_MAX_TX_PER_DAY:-10}
       FRAUD_IMPOSSIBLE_TRAVEL_MIN: ${FRAUD_IMPOSSIBLE_TRAVEL_MIN:-5}
       FRAUD_REVIEW_CONF_MIN: ${FRAUD_REVIEW_CONF_MIN:-0.4}
       FRAUD_REVIEW_CONF_MAX: ${FRAUD_REVIEW_CONF_MAX:-0.6}
       FRAUD_RESULT_TTL_HOURS: ${FRAUD_RESULT_TTL_HOURS:-72}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com}
     networks:
       - fraud-network
 
@@ -352,6 +358,7 @@ services:
       FRAUD_SERVICE_URL: ${FRAUD_SERVICE_URL}
       BANK_SERVICE_URL: ${BANK_SERVICE_URL}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com}
     networks:
       - fraud-network
 

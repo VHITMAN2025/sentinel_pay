@@ -74,6 +74,42 @@ class FraudDetectionServiceSoftSignalsTest {
     }
 
     @Test
+    void singleTransactionAboveNpciOneLakhCapIsHardFraud() {
+        TransactionEvent event = event("chennai", new BigDecimal("100001.00"));
+        when(redisService.getHistory("payer@example.com")).thenReturn(null);
+        when(fraudRules.getHighAmountThreshold()).thenReturn(new BigDecimal("10000"));
+        when(fraudRules.getDailyAmountLimit()).thenReturn(new BigDecimal("100000"));
+
+        FraudResult result = fraudDetectionService.analyzeTransaction(event);
+
+        assertEquals(FraudResult.FraudStatus.FRAUD, result.getStatus());
+        assertEquals("RULE_BASED", result.getDetectionLayer());
+        verify(aiFraudAnalysisService, never()).analyze(event, null);
+    }
+
+    @Test
+    void cumulative24hSpendAboveNpciOneLakhCapIsHardFraud() {
+        TransactionEvent prior = event("chennai", new BigDecimal("60000.00"));
+        prior.setTimestamp(java.time.LocalDateTime.now().minusHours(2));
+        UserTransactionHistory history = UserTransactionHistory.builder()
+                .userId("payer@example.com")
+                .recentTransactions(new ArrayList<>(List.of(prior)))
+                .knownLocations(new LinkedHashSet<>(List.of("chennai")))
+                .build();
+
+        TransactionEvent current = event("chennai", new BigDecimal("50000.00"));
+        when(redisService.getHistory("payer@example.com")).thenReturn(history);
+        when(fraudRules.getHighAmountThreshold()).thenReturn(new BigDecimal("10000"));
+        when(fraudRules.getDailyAmountLimit()).thenReturn(new BigDecimal("100000"));
+
+        FraudResult result = fraudDetectionService.analyzeTransaction(current);
+
+        assertEquals(FraudResult.FraudStatus.FRAUD, result.getStatus());
+        assertEquals("RULE_BASED", result.getDetectionLayer());
+        verify(aiFraudAnalysisService, never()).analyze(current, history);
+    }
+
+    @Test
     void missingLocationIsNotTreatedAsAnUnknownLocationFraudSignal() {
         TransactionEvent event = event(null, new BigDecimal("500.00"));
         UserTransactionHistory priorHistory = historyWithPriorTransactions(1, "known-city");

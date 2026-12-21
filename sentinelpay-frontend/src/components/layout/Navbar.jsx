@@ -5,18 +5,19 @@
  * clear typography, and accessible contrasts.
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AppBar, Toolbar, Typography, IconButton, Avatar,
   Menu, MenuItem, ListItemIcon, Divider, Box, Chip,
-  Badge, Alert, Tooltip,
+  Badge, Alert, Tooltip, Button,
 } from '@mui/material';
 import MenuIcon          from '@mui/icons-material/Menu';
 import LogoutIcon        from '@mui/icons-material/Logout';
 import PersonIcon        from '@mui/icons-material/Person';
 import SecurityIcon      from '@mui/icons-material/Security';
 import NotificationsIcon from '@mui/icons-material/Notifications';
+import NotificationsActiveIcon from '@mui/icons-material/NotificationsActive';
 import AdminPanelIcon    from '@mui/icons-material/AdminPanelSettings';
 import CloseIcon         from '@mui/icons-material/Close';
 import DarkModeIcon      from '@mui/icons-material/DarkMode';
@@ -24,6 +25,7 @@ import LightModeIcon     from '@mui/icons-material/LightMode';
 import { useAuth }       from '../../context/AuthContext';
 import { useAppState }   from '../../context/AppStateContext';
 import { useTheme }      from '../../context/ThemeContext';
+import { getAdminSupportRequests } from '../../api/adminApi';
 
 export default function Navbar({ drawerWidth, onMenuClick }) {
   const { user, isAdmin, logout, globalError, clearGlobalError } = useAuth();
@@ -31,6 +33,29 @@ export default function Navbar({ drawerWidth, onMenuClick }) {
   const { mode, toggleTheme }                                     = useTheme();
   const navigate                                                  = useNavigate();
   const [anchorEl, setAnchorEl]                                   = useState(null);
+  const [adminAlertsAnchor, setAdminAlertsAnchor]                 = useState(null);
+  const [pendingAdminRequests, setPendingAdminRequests]           = useState([]);
+
+  const fetchPendingAdminAlerts = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const data = await getAdminSupportRequests();
+      const pending = (data?.requests || []).filter((r) => r.status === 'PENDING');
+      setPendingAdminRequests(pending);
+    } catch {
+      // Non-fatal in background poll
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setPendingAdminRequests([]);
+      return;
+    }
+    fetchPendingAdminAlerts();
+    const timer = setInterval(fetchPendingAdminAlerts, 30_000);
+    return () => clearInterval(timer);
+  }, [isAdmin, fetchPendingAdminAlerts]);
 
   const handleMenuOpen  = (e) => setAnchorEl(e.currentTarget);
   const handleMenuClose = ()  => setAnchorEl(null);
@@ -139,6 +164,94 @@ export default function Navbar({ drawerWidth, onMenuClick }) {
               {isDark ? <LightModeIcon sx={{ color: '#fbbf24' }} /> : <DarkModeIcon />}
             </IconButton>
           </Tooltip>
+
+          {/* Admin Request Notifications Bell */}
+          {isAdmin && (
+            <>
+              <Tooltip title="Admin Request Notifications">
+                <IconButton
+                  sx={{ mr: 0.5, color: 'text.secondary', '&:hover': { color: 'primary.main' } }}
+                  onClick={(e) => {
+                    fetchPendingAdminAlerts();
+                    setAdminAlertsAnchor(e.currentTarget);
+                  }}
+                  aria-label="admin notifications"
+                >
+                  <Badge badgeContent={pendingAdminRequests.length} color="warning" max={99}>
+                    <NotificationsActiveIcon />
+                  </Badge>
+                </IconButton>
+              </Tooltip>
+
+              <Menu
+                anchorEl={adminAlertsAnchor}
+                open={Boolean(adminAlertsAnchor)}
+                onClose={() => setAdminAlertsAnchor(null)}
+                transformOrigin={{ horizontal: 'right', vertical: 'top' }}
+                anchorOrigin={{ horizontal: 'right', vertical: 'bottom' }}
+                PaperProps={{
+                  elevation: 4,
+                  sx: {
+                    mt: 1.5,
+                    width: 340,
+                    maxHeight: 420,
+                    borderRadius: 2.5,
+                    border: isDark ? '1px solid rgba(255,255,255,0.08)' : '1px solid #e2e8f0',
+                  },
+                }}
+              >
+                <Box sx={{ px: 2, py: 1.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Typography variant="subtitle2" fontWeight={800}>
+                    Admin Notifications ({pendingAdminRequests.length})
+                  </Typography>
+                  <Chip label="PENDING" size="small" color="warning" sx={{ height: 20, fontWeight: 700 }} />
+                </Box>
+                <Divider />
+                {pendingAdminRequests.length === 0 ? (
+                  <Box sx={{ px: 2, py: 3, textAlign: 'center' }}>
+                    <Typography variant="body2" color="text.secondary">
+                      No pending user action requests.
+                    </Typography>
+                  </Box>
+                ) : (
+                  pendingAdminRequests.slice(0, 5).map((req) => (
+                    <MenuItem
+                      key={req.id}
+                      onClick={() => {
+                        setAdminAlertsAnchor(null);
+                        navigate('/admin?tab=requests');
+                      }}
+                      sx={{ whiteSpace: 'normal', py: 1.25, alignItems: 'flex-start', flexDirection: 'column', gap: 0.25 }}
+                    >
+                      <Typography variant="caption" color="primary.main" fontWeight={800}>
+                        {req.actionType} · {req.id}
+                      </Typography>
+                      <Typography variant="body2" fontWeight={600} noWrap sx={{ maxWidth: '100%' }}>
+                        {req.subject}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        From: {req.requesterEmail}
+                      </Typography>
+                    </MenuItem>
+                  ))
+                )}
+                <Divider />
+                <Box sx={{ p: 1.25 }}>
+                  <Button
+                    fullWidth
+                    size="small"
+                    variant="contained"
+                    onClick={() => {
+                      setAdminAlertsAnchor(null);
+                      navigate('/admin?tab=requests');
+                    }}
+                  >
+                    Open Notifications &amp; Execute Actions
+                  </Button>
+                </Box>
+              </Menu>
+            </>
+          )}
 
           {/* Notification bell */}
           <Tooltip title="Fraud Alerts">

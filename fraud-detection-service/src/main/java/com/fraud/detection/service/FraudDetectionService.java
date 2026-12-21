@@ -243,6 +243,35 @@ public class FraudDetectionService {
             } catch (Exception ignored) {}
         }
 
+        // ── Rule 0b: NPCI Daily Cumulative & Single-Tx Cap (₹1,00,000) ───
+        BigDecimal npciDailyLimit = fraudRules.getDailyAmountLimit() != null
+                ? fraudRules.getDailyAmountLimit()
+                : new BigDecimal("100000");
+        if (dyn != null && dyn.get("dailyAmountLimit") != null) {
+            try {
+                npciDailyLimit = new BigDecimal(dyn.get("dailyAmountLimit").toString());
+            } catch (Exception ignored) {}
+        }
+
+        BigDecimal prior24hTotal = computePrior24hTotal(existingHistory);
+        BigDecimal projectedDailyTotal = event.getAmount() != null
+                ? prior24hTotal.add(event.getAmount())
+                : prior24hTotal;
+
+        if (event.getAmount() != null && (event.getAmount().compareTo(npciDailyLimit) > 0
+                || projectedDailyTotal.compareTo(npciDailyLimit) > 0)) {
+            log.warn("[RULE ENGINE] NPCI DAILY LIMIT EXCEEDED — User: {} | Tx: {} | Prior24h: {} | Limit: {}",
+                    event.getUserId(), event.getAmount(), prior24hTotal, npciDailyLimit);
+
+            return buildResult(event,
+                    FraudStatus.FRAUD,
+                    String.format("NPCI UPI Daily Limit Exceeded: payment of %.2f INR (24h cumulative: %.2f INR) exceeds the %.2f INR daily cap.",
+                            event.getAmount(), projectedDailyTotal, npciDailyLimit),
+                    0.98,
+                    "RULE_BASED",
+                    "Blocked in compliance with standard Indian NPCI UPI 24-hour transaction limit.");
+        }
+
         if (event.getAmount().compareTo(effectiveThreshold) > 0) {
             log.warn("[RULE ENGINE] HIGH AMOUNT REVIEW — Transaction: {} | Amount: {} > Threshold: {}",
                     event.getTransactionId(),
@@ -469,6 +498,24 @@ public class FraudDetectionService {
             return -1;
         }
         return Duration.between(a.getTimestamp(), b.getTimestamp()).abs().toMinutes();
+    }
+
+    /**
+     * Sums transaction amounts in the user's rolling 24-hour history window.
+     */
+    private BigDecimal computePrior24hTotal(UserTransactionHistory history) {
+        if (history == null || history.getRecentTransactions() == null) {
+            return BigDecimal.ZERO;
+        }
+        LocalDateTime cutoff = LocalDateTime.now().minusHours(24);
+        BigDecimal total = BigDecimal.ZERO;
+        for (TransactionEvent tx : history.getRecentTransactions()) {
+            if (tx == null || tx.getAmount() == null) continue;
+            if (tx.getTimestamp() == null || !tx.getTimestamp().isBefore(cutoff)) {
+                total = total.add(tx.getAmount());
+            }
+        }
+        return total;
     }
 
     /**

@@ -28,6 +28,25 @@ export const login = async (payload) => {
 };
 
 /**
+ * Fetch Google OAuth configuration from auth-service.
+ * @returns {Promise<{ enabled: boolean, clientId: string }>}
+ */
+export const getGoogleConfig = async () => {
+  const { data } = await apiClient.get('/auth/google-config');
+  return data;
+};
+
+/**
+ * Authenticate or auto-register with a verified Google ID token.
+ * @param {string} idToken
+ * @returns {Promise<{ token, refreshToken, email, name, upiId, role, message }>}
+ */
+export const googleLogin = async (idToken) => {
+  const { data } = await apiClient.post('/auth/google', { idToken });
+  return data;
+};
+
+/**
  * Check auth-service liveness.
  */
 export const healthCheck = async () => {

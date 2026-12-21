@@ -78,7 +78,7 @@ const UPI_RULES = {
   amount: {
     required:  'Amount is required',
     min:       { value: 1, message: 'Minimum amount is ₹1' },
-    max:       { value: 1000000, message: 'Maximum amount is ₹10,00,000' },
+    max:       { value: 100000, message: 'NPCI UPI limit is ₹1,00,000 per transaction' },
     validate:  (v) => !isNaN(parseFloat(v)) || 'Must be a valid number',
   },
   upiPin: {
@@ -594,9 +594,9 @@ export default function Dashboard() {
                   type="number"
                   {...register('amount', UPI_RULES.amount)}
                   error={!!errors.amount}
-                  helperText={errors.amount?.message || 'Payments above ₹10,000 require your confirmation before funds move'}
+                  helperText={errors.amount?.message || 'NPCI max ₹1,00,000/day · Payments above ₹10,000 require confirmation'}
                   sx={{ mb: 1.5 }}
-                  inputProps={{ min: 1, step: '0.01' }}
+                  inputProps={{ min: 1, max: 100000, step: '0.01' }}
                 />
 
                 <Alert severity="info" sx={{ mb: 1.5, borderRadius: 2 }}>

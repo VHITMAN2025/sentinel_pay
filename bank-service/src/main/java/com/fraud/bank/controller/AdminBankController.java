@@ -8,12 +8,16 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Slf4j
 @RestController
@@ -22,6 +26,9 @@ import java.util.Map;
 public class AdminBankController {
 
     private final BankService bankService;
+
+    @Value("${admin.emails:karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com}")
+    private String adminEmailsConfig = "karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com";
 
     @GetMapping("/accounts")
     public ResponseEntity<?> getAllAccounts(
@@ -78,6 +85,21 @@ public class AdminBankController {
         return ResponseEntity.ok(response);
     }
 
+    @PostMapping("/accounts/{accountNumber}/unlock-pin")
+    public ResponseEntity<?> unlockUpiPin(
+            @PathVariable String accountNumber,
+            @RequestHeader(value = "X-User-Email", required = false) String userEmail,
+            @RequestHeader(value = "X-User-Role", required = false) String userRole) {
+
+        if (!isAdmin(userEmail, userRole)) {
+            return forbiddenResponse();
+        }
+
+        AccountResponse updated = bankService.unlockUpiPin(accountNumber);
+        log.info("[ADMIN-BANK-CTRL] Admin {} unlocked UPI PIN for account {}", userEmail, accountNumber);
+        return ResponseEntity.ok(updated);
+    }
+
     @GetMapping("/transactions")
     public ResponseEntity<?> getAllBankTransactions(
             @RequestHeader(value = "X-User-Email", required = false) String userEmail,
@@ -92,14 +114,22 @@ public class AdminBankController {
     }
 
     private boolean isAdmin(String email, String role) {
-        return "karthik@gmail.com".equalsIgnoreCase(email) && "ROLE_ADMIN".equals(role);
+        if (email == null || !"ROLE_ADMIN".equals(role)) {
+            return false;
+        }
+        Set<String> allowed = Arrays.stream(adminEmailsConfig.split(","))
+                .map(String::trim)
+                .map(String::toLowerCase)
+                .filter(s -> !s.isBlank())
+                .collect(Collectors.toSet());
+        return allowed.contains(email.trim().toLowerCase());
     }
 
     private ResponseEntity<?> forbiddenResponse() {
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
                 .body(Map.of(
                         "error", "Forbidden",
-                        "message", "Access restricted: Only karthik@gmail.com has administrative privileges."
+                        "message", "Access restricted: Only authorized SentinelPay administrators have administrative privileges."
                 ));
     }
 }

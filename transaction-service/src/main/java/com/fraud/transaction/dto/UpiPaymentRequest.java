@@ -1,5 +1,6 @@
 package com.fraud.transaction.dto;
 
+import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -34,6 +35,7 @@ public class UpiPaymentRequest {
      */
     @NotNull(message = "amount is required")
     @DecimalMin(value = "0.01", message = "amount must be greater than 0.01")
+    @DecimalMax(value = "100000.00", message = "Amount exceeds NPCI single-transaction UPI limit of ₹1,00,000")
     private BigDecimal amount;
 
     /**

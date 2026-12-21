@@ -183,4 +183,19 @@ describe('Dashboard Razorpay integration', () => {
     expect(await screen.findByText('BLOCKED')).toBeInTheDocument();
     expect(window.Razorpay).not.toHaveBeenCalled();
   });
+
+  test('enforces NPCI ₹1,00,000 per-transaction cap on the Dashboard form', async () => {
+    render(<Dashboard />);
+
+    fireEvent.change(screen.getByLabelText('Payee UPI ID'), {
+      target: { value: 'receiver@upi' },
+    });
+    fireEvent.change(screen.getByLabelText('Amount (₹)'), {
+      target: { value: '150000' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send Payment' }));
+
+    expect(await screen.findByText('NPCI UPI limit is ₹1,00,000 per transaction')).toBeInTheDocument();
+    expect(sendUpiPayment).not.toHaveBeenCalled();
+  });
 });

@@ -31,6 +31,7 @@ const Transactions  = lazy(() => import('./pages/Transactions'));
 const FraudAlerts   = lazy(() => import('./pages/FraudAlerts'));
 const Profile       = lazy(() => import('./pages/Profile'));
 const Analytics     = lazy(() => import('./pages/Analytics'));
+const SupportRequests = lazy(() => import('./pages/SupportRequests'));
 const AdminPanel    = lazy(() => import('./pages/admin/AdminPanel'));
 const AppLayout     = lazy(() => import('./components/layout/AppLayout'));
 const NotFound      = lazy(() => import('./pages/NotFound'));
@@ -77,6 +78,7 @@ export default function App() {
             <Route path="/fraud-alerts" element={<SuspensePage><FraudAlerts /></SuspensePage>} />
             <Route path="/profile"      element={<SuspensePage><Profile /></SuspensePage>} />
             <Route path="/analytics"    element={<SuspensePage><Analytics /></SuspensePage>} />
+            <Route path="/support"      element={<SuspensePage><SupportRequests /></SuspensePage>} />
           </Route>
         </Route>
 

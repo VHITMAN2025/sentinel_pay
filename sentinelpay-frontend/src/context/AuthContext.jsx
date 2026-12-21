@@ -15,8 +15,19 @@ import React, {
   useCallback, useEffect, useRef,
 } from 'react';
 import DOMPurify                        from 'dompurify';
-import { login as apiLogin, register as apiRegister } from '../api/authApi';
+import {
+  login as apiLogin,
+  register as apiRegister,
+  googleLogin as apiGoogleLogin,
+} from '../api/authApi';
 import { storeRefreshToken, clearRefreshToken }       from '../api/axiosConfig';
+
+const DEFAULT_ADMIN_EMAILS = ['karthik@gmail.com', 'thoranika@gmail.com', 'deepika@gmail.com'];
+export const ADMIN_EMAILS = (
+  process.env.REACT_APP_ADMIN_EMAILS
+    ? process.env.REACT_APP_ADMIN_EMAILS.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
+    : DEFAULT_ADMIN_EMAILS
+);
 
 // ── Storage keys ──────────────────────────────────────────────────────────────
 const TOKEN_KEY = process.env.REACT_APP_TOKEN_KEY || 'sentinelpay_token';
@@ -162,6 +173,22 @@ export function AuthProvider({ children }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // ── Google Login ───────────────────────────────────────────────────────────
+  const loginWithGoogle = useCallback(async (idToken) => {
+    setGlobalLoading(true);
+    setGlobalError(null);
+    try {
+      const data = await apiGoogleLogin(idToken);
+      return persistSession(data);
+    } catch (err) {
+      setGlobalError(err.message);
+      throw err;
+    } finally {
+      setGlobalLoading(false);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // ── Register ───────────────────────────────────────────────────────────────
   const registerUser = useCallback(async (name, email, password) => {
     setGlobalLoading(true);
@@ -201,13 +228,13 @@ export function AuthProvider({ children }) {
   const clearGlobalError = useCallback(() => setGlobalError(null), []);
 
   const isAuthenticated = !!user;
-  const isAdmin         = user?.role === 'ADMIN' && user?.email?.toLowerCase() === 'karthik@gmail.com';
+  const isAdmin         = user?.role === 'ADMIN' && ADMIN_EMAILS.includes((user?.email || '').toLowerCase());
 
   return (
     <AuthContext.Provider value={{
       user, isAuthenticated, isAdmin, loading,
       globalLoading, globalError, clearGlobalError,
-      login, registerUser, logout, updateUser,
+      login, loginWithGoogle, registerUser, logout, updateUser,
     }}>
       {children}
     </AuthContext.Provider>

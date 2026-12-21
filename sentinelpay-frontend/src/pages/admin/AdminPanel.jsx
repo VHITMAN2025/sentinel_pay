@@ -17,6 +17,7 @@
  */
 
 import React, { useEffect, useState, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Box, Typography, Tab, Tabs, Grid, Card,
   Chip, Alert, CircularProgress, Table, TableBody,
@@ -24,7 +25,7 @@ import {
   Button, IconButton, Tooltip, TextField, Dialog,
   DialogTitle, DialogContent, DialogActions, Select,
   MenuItem, FormControl, InputLabel, Divider, Avatar,
-  LinearProgress, InputAdornment,
+  LinearProgress, InputAdornment, Badge, Stack,
 } from '@mui/material';
 import AdminPanelSettingsIcon from '@mui/icons-material/AdminPanelSettings';
 import PeopleIcon             from '@mui/icons-material/People';
@@ -51,15 +52,21 @@ import VerifiedUserIcon       from '@mui/icons-material/VerifiedUser';
 import HubIcon                from '@mui/icons-material/Hub';
 import StorageIcon            from '@mui/icons-material/Storage';
 import PsychologyIcon         from '@mui/icons-material/Psychology';
+import NotificationsActiveIcon from '@mui/icons-material/NotificationsActive';
+import PlayArrowIcon          from '@mui/icons-material/PlayArrow';
+import VpnKeyIcon             from '@mui/icons-material/VpnKey';
 
 import { useAuth }   from '../../context/AuthContext';
 import toast         from 'react-hot-toast';
+import { ACTION_META_MAP } from '../../utils/adminActionCatalog';
 import {
   getAdminStats, getSystemHealth, getAdminUsers,
   getAdminBankAccounts, updateBankAccountStatus, adjustBankAccountBalance,
+  unlockAccountUpiPin,
   getAdminBankTransactions, getAdminFraudTransactions, getAdminReviewQueue,
   submitAdminReview, getAdminFraudRules, updateAdminFraudRules,
   getAdminBlocklist, addToBlocklist, removeFromBlocklist, getAdminAuditLogs,
+  getAdminSupportRequests, resolveAdminSupportRequest, rejectAdminSupportRequest,
 } from '../../api/adminApi';
 
 // ── Formatters ────────────────────────────────────────────────────────────────
@@ -492,6 +499,14 @@ function BankAccountsSection() {
     } catch { toast.error('Failed to update status'); }
   };
 
+  const handleUnlockPin = async (acc) => {
+    try {
+      await unlockAccountUpiPin(acc.accountNumber);
+      toast.success(`UPI PIN lock cleared for ${acc.accountNumber}`);
+      load();
+    } catch { toast.error('Failed to unlock UPI PIN'); }
+  };
+
   const submitAdjust = async () => {
     if (!adjustForm.amount || isNaN(adjustForm.amount) || parseFloat(adjustForm.amount) <= 0) {
       toast.error('Enter a valid amount');
@@ -575,6 +590,15 @@ function BankAccountsSection() {
                         }}
                       >
                         <SavingsIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                    <Tooltip title="Unlock UPI PIN Lock">
+                      <IconButton
+                        size="small"
+                        color="secondary"
+                        onClick={() => handleUnlockPin(acc)}
+                      >
+                        <VpnKeyIcon fontSize="small" />
                       </IconButton>
                     </Tooltip>
                   </TableCell>
@@ -1317,23 +1341,372 @@ function AuditLogSection() {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+//  TAB: Requests & Notification Alerts
+// ══════════════════════════════════════════════════════════════════════════════
+async function executeRequestedAdminAction(req) {
+  switch (req.actionType) {
+    case 'UNFREEZE_ACCOUNT':
+      if (!req.accountNumber) throw new Error('Account number is required');
+      await updateBankAccountStatus(req.accountNumber, 'ACTIVE');
+      return `Unfroze bank account ${req.accountNumber} (ACTIVE)`;
+
+    case 'FREEZE_ACCOUNT':
+      if (!req.accountNumber) throw new Error('Account number is required');
+      await updateBankAccountStatus(req.accountNumber, 'FROZEN');
+      return `Froze bank account ${req.accountNumber} (FROZEN)`;
+
+    case 'UNLOCK_UPI_PIN':
+      if (!req.accountNumber) throw new Error('Account number is required');
+      await unlockAccountUpiPin(req.accountNumber);
+      return `Cleared UPI PIN lockout for account ${req.accountNumber}`;
+
+    case 'BALANCE_CREDIT':
+    case 'BALANCE_DEBIT': {
+      if (!req.accountNumber || !req.amount || Number(req.amount) <= 0) {
+        throw new Error('Valid account number and positive amount are required');
+      }
+      const type = req.actionType === 'BALANCE_CREDIT' ? 'CREDIT' : 'DEBIT';
+      await adjustBankAccountBalance({
+        accountNumber: req.accountNumber,
+        amount: Number(req.amount),
+        type,
+        reason: `${req.id}: ${req.reason}`,
+      });
+      return `${type} of ₹${fmt(req.amount)} applied to account ${req.accountNumber}`;
+    }
+
+    case 'APPROVE_REVIEW_TX':
+    case 'CANCEL_REVIEW_TX': {
+      if (!req.transactionId) throw new Error('Transaction ID is required');
+      const decision = req.actionType === 'APPROVE_REVIEW_TX' ? 'APPROVE' : 'CANCEL';
+      await submitAdminReview(req.transactionId, decision);
+      return `Submitted REVIEW decision ${decision} for ${req.transactionId}`;
+    }
+
+    case 'REMOVE_BLOCKLIST':
+      if (!req.targetItem) throw new Error('Target identifier is required');
+      await removeFromBlocklist(req.targetItem);
+      return `Removed ${req.targetItem} from blocklist`;
+
+    case 'ADD_BLOCKLIST':
+      if (!req.targetItem) throw new Error('Target identifier is required');
+      await addToBlocklist({
+        item: req.targetItem,
+        type: req.targetType || 'UPI_ID',
+        reason: req.reason || `Reported via ${req.id}`,
+      });
+      return `Added ${req.targetItem} (${req.targetType || 'UPI_ID'}) to blocklist`;
+
+    case 'UPDATE_FRAUD_RULES': {
+      const current = await getAdminFraudRules();
+      const merged = { ...current, ...(req.ruleUpdates || {}) };
+      await updateAdminFraudRules(merged);
+      return `Updated fraud rules (${Object.keys(req.ruleUpdates || {}).join(', ')})`;
+    }
+
+    case 'GENERAL_SUPPORT':
+    default:
+      return `General support request ${req.id} resolved by admin`;
+  }
+}
+
+function RequestsAlertsSection({ onCountChange }) {
+  const [requests, setRequests]     = useState([]);
+  const [loading, setLoading]       = useState(true);
+  const [statusFilter, setFilter]   = useState('ALL');
+  const [actionDlg, setActionDlg]   = useState(null); // { mode: 'APPROVE'|'REJECT', req }
+  const [adminNote, setAdminNote]   = useState('');
+  const [busy, setBusy]             = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await getAdminSupportRequests();
+      const list = data?.requests || [];
+      setRequests(list);
+      if (onCountChange) {
+        onCountChange(data?.pendingCount ?? list.filter((r) => r.status === 'PENDING').length);
+      }
+    } catch {
+      toast.error('Failed to load user requests');
+    } finally {
+      setLoading(false);
+    }
+  }, [onCountChange]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const openDialog = (mode, req) => {
+    setActionDlg({ mode, req });
+    setAdminNote(
+      mode === 'APPROVE'
+        ? `Executed ${ACTION_META_MAP[req.actionType]?.label || req.actionType} as requested.`
+        : 'Unable to fulfill request with current details.'
+    );
+  };
+
+  const handleConfirmDialog = async (executeFirst = true) => {
+    if (!actionDlg?.req) return;
+    const { mode, req } = actionDlg;
+    setBusy(true);
+    try {
+      if (mode === 'APPROVE') {
+        let executionResult = `Resolved manually by admin`;
+        if (executeFirst) {
+          executionResult = await executeRequestedAdminAction(req);
+        }
+        await resolveAdminSupportRequest(req.id, {
+          adminNote: adminNote.trim(),
+          executionResult,
+          executeLocalAction: false,
+        });
+        toast.success(executionResult);
+      } else {
+        await rejectAdminSupportRequest(req.id, {
+          adminNote: adminNote.trim(),
+        });
+        toast.success(`Request ${req.id} rejected & user notified`);
+      }
+      setActionDlg(null);
+      load();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || err?.response?.data?.error || err?.message || 'Action failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const filtered = requests.filter((r) => statusFilter === 'ALL' || r.status === statusFilter);
+  const pendingCount = requests.filter((r) => r.status === 'PENDING').length;
+
+  return (
+    <Box>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1.5 }}>
+        <Box>
+          <Typography variant="subtitle1" fontWeight={700} color="text.primary">
+            User Requests &amp; Notification Alerts ({filtered.length})
+          </Typography>
+          <Typography variant="caption" color="text.secondary">
+            Review incoming requests submitted by users and execute the exact administrative action directly from this alert queue.
+          </Typography>
+        </Box>
+        <Stack direction="row" spacing={1} alignItems="center">
+          {['ALL', 'PENDING', 'APPROVED', 'REJECTED'].map((st) => (
+            <Chip
+              key={st}
+              label={st === 'PENDING' ? `PENDING (${pendingCount})` : st}
+              size="small"
+              color={statusFilter === st ? 'primary' : 'default'}
+              variant={statusFilter === st ? 'filled' : 'outlined'}
+              onClick={() => setFilter(st)}
+              sx={{ fontWeight: 700 }}
+            />
+          ))}
+          <Button size="small" startIcon={<RefreshIcon />} onClick={load} variant="outlined">
+            Refresh
+          </Button>
+        </Stack>
+      </Box>
+
+      {loading ? <LinearProgress /> : filtered.length === 0 ? (
+        <Card sx={{ p: 5, textAlign: 'center', borderRadius: 3 }}>
+          <NotificationsActiveIcon sx={{ fontSize: 52, color: 'text.secondary', mb: 1 }} />
+          <Typography variant="h6" fontWeight={800}>No Notification Alerts in Queue</Typography>
+          <Typography variant="body2" color="text.secondary">
+            When users submit account, PIN, transaction, blocklist, rule, or support requests, they appear here immediately.
+          </Typography>
+        </Card>
+      ) : (
+        <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
+          <Table size="small">
+            <TableHead>
+              <TableRow>
+                <TableCell>Request</TableCell>
+                <TableCell>Requester</TableCell>
+                <TableCell>Action Details</TableCell>
+                <TableCell>Status &amp; Outcome</TableCell>
+                <TableCell align="center">Execute / Respond</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {filtered.map((req) => (
+                <TableRow key={req.id} hover>
+                  <TableCell>
+                    <Typography variant="caption" sx={{ fontFamily: 'monospace', fontWeight: 700 }} display="block">
+                      {req.id}
+                    </Typography>
+                    <Chip
+                      label={ACTION_META_MAP[req.actionType]?.label || req.actionType}
+                      size="small"
+                      color="primary"
+                      variant="outlined"
+                      sx={{ mt: 0.5, fontWeight: 700 }}
+                    />
+                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
+                      {fmtDate(req.createdAt)}
+                    </Typography>
+                  </TableCell>
+                  <TableCell>
+                    <Typography variant="body2" fontWeight={700}>{req.requesterName || req.requesterEmail}</Typography>
+                    <Typography variant="caption" color="text.secondary" display="block">{req.requesterEmail}</Typography>
+                    {req.requesterUpiId && (
+                      <Typography variant="caption" sx={{ fontFamily: 'monospace', color: 'primary.main' }}>
+                        {req.requesterUpiId}
+                      </Typography>
+                    )}
+                  </TableCell>
+                  <TableCell sx={{ maxWidth: 320 }}>
+                    <Typography variant="body2" fontWeight={700}>{req.subject}</Typography>
+                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.5 }}>
+                      {req.reason}
+                    </Typography>
+                    <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                      {req.accountNumber && <Chip size="small" label={`Acct: ${req.accountNumber}`} />}
+                      {req.amount != null && Number(req.amount) > 0 && <Chip size="small" label={`Amount: ₹${fmt(req.amount)}`} />}
+                      {req.transactionId && <Chip size="small" label={`Tx: ${req.transactionId}`} />}
+                      {req.targetItem && <Chip size="small" label={`${req.targetType || 'ITEM'}: ${req.targetItem}`} />}
+                      {req.ruleUpdates && <Chip size="small" label={`Rules: ${JSON.stringify(req.ruleUpdates)}`} />}
+                    </Stack>
+                  </TableCell>
+                  <TableCell>
+                    <Chip
+                      label={req.status}
+                      size="small"
+                      color={req.status === 'APPROVED' ? 'success' : req.status === 'REJECTED' ? 'error' : 'warning'}
+                      sx={{ fontWeight: 800, mb: 0.5 }}
+                    />
+                    {req.executionResult && (
+                      <Typography variant="caption" display="block" fontWeight={600} color="text.primary">
+                        {req.executionResult}
+                      </Typography>
+                    )}
+                    {req.handledBy && (
+                      <Typography variant="caption" display="block" color="text.secondary">
+                        Handled by: {req.handledBy}
+                      </Typography>
+                    )}
+                  </TableCell>
+                  <TableCell align="center">
+                    {req.status === 'PENDING' ? (
+                      <Stack direction="row" spacing={1} justifyContent="center">
+                        <Button
+                          size="small"
+                          variant="contained"
+                          color="success"
+                          startIcon={<PlayArrowIcon />}
+                          onClick={() => openDialog('APPROVE', req)}
+                        >
+                          Execute
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          color="error"
+                          startIcon={<CancelIcon />}
+                          onClick={() => openDialog('REJECT', req)}
+                        >
+                          Reject
+                        </Button>
+                      </Stack>
+                    ) : (
+                      <Typography variant="caption" color="text.secondary">
+                        Resolved
+                      </Typography>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      )}
+
+      <Dialog open={!!actionDlg} onClose={() => !busy && setActionDlg(null)} maxWidth="sm" fullWidth>
+        <DialogTitle sx={{ fontWeight: 800 }}>
+          {actionDlg?.mode === 'APPROVE'
+            ? `Execute & Approve Request (${actionDlg?.req?.id})`
+            : `Reject Request (${actionDlg?.req?.id})`}
+        </DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1.5 }}>
+          <Alert severity={actionDlg?.mode === 'APPROVE' ? 'info' : 'warning'} sx={{ borderRadius: 2 }}>
+            <strong>{ACTION_META_MAP[actionDlg?.req?.actionType]?.label || actionDlg?.req?.actionType}:</strong>{' '}
+            {actionDlg?.req?.subject}
+          </Alert>
+          <TextField
+            label="Admin Response Note (sent to user & audited)"
+            multiline
+            rows={3}
+            fullWidth
+            value={adminNote}
+            onChange={(e) => setAdminNote(e.target.value)}
+          />
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2.5 }}>
+          <Button onClick={() => setActionDlg(null)} disabled={busy}>Cancel</Button>
+          {actionDlg?.mode === 'APPROVE' ? (
+            <>
+              <Button variant="outlined" disabled={busy} onClick={() => handleConfirmDialog(false)}>
+                Mark Approved Only
+              </Button>
+              <Button variant="contained" color="success" disabled={busy} onClick={() => handleConfirmDialog(true)}>
+                {busy ? 'Executing...' : 'Execute Action & Approve'}
+              </Button>
+            </>
+          ) : (
+            <Button variant="contained" color="error" disabled={busy} onClick={() => handleConfirmDialog(false)}>
+              {busy ? 'Saving...' : 'Confirm Reject'}
+            </Button>
+          )}
+        </DialogActions>
+      </Dialog>
+    </Box>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 //  ROOT: AdminPanel
 // ══════════════════════════════════════════════════════════════════════════════
 const TABS = [
-  { label: 'Overview',       icon: <BarChartIcon sx={{ fontSize: 18 }} /> },
-  { label: 'Users',          icon: <PeopleIcon sx={{ fontSize: 18 }} /> },
-  { label: 'Bank Accounts',  icon: <AccountBalanceIcon sx={{ fontSize: 18 }} /> },
-  { label: 'Transactions',   icon: <ReceiptLongIcon sx={{ fontSize: 18 }} /> },
-  { label: 'Fraud Events',   icon: <SecurityIcon sx={{ fontSize: 18 }} /> },
-  { label: 'Review Queue',   icon: <WarningAmberIcon sx={{ fontSize: 18 }} /> },
-  { label: 'Blacklist',      icon: <BlockIcon sx={{ fontSize: 18 }} /> },
-  { label: 'Fraud Rules',    icon: <RuleIcon sx={{ fontSize: 18 }} /> },
-  { label: 'Audit Log',      icon: <HistoryIcon sx={{ fontSize: 18 }} /> },
+  { key: 'overview',      label: 'Overview',            icon: <BarChartIcon sx={{ fontSize: 18 }} /> },
+  { key: 'requests',      label: 'Requests & Alerts',   icon: <NotificationsActiveIcon sx={{ fontSize: 18 }} /> },
+  { key: 'users',         label: 'Users',               icon: <PeopleIcon sx={{ fontSize: 18 }} /> },
+  { key: 'accounts',      label: 'Bank Accounts',       icon: <AccountBalanceIcon sx={{ fontSize: 18 }} /> },
+  { key: 'transactions',  label: 'Transactions',        icon: <ReceiptLongIcon sx={{ fontSize: 18 }} /> },
+  { key: 'fraud',         label: 'Fraud Events',        icon: <SecurityIcon sx={{ fontSize: 18 }} /> },
+  { key: 'review',        label: 'Review Queue',        icon: <WarningAmberIcon sx={{ fontSize: 18 }} /> },
+  { key: 'blocklist',     label: 'Blacklist',           icon: <BlockIcon sx={{ fontSize: 18 }} /> },
+  { key: 'rules',         label: 'Fraud Rules',         icon: <RuleIcon sx={{ fontSize: 18 }} /> },
+  { key: 'audit',         label: 'Audit Log',           icon: <HistoryIcon sx={{ fontSize: 18 }} /> },
 ];
 
 export default function AdminPanel() {
   const { user }   = useAuth();
-  const [tab, setTab] = useState(0);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTabKey = searchParams.get('tab');
+  const initialIdx = Math.max(0, TABS.findIndex((t) => t.key === initialTabKey));
+  const [tab, setTab] = useState(initialTabKey ? initialIdx : 0);
+  const [pendingRequestCount, setPendingRequestCount] = useState(0);
+
+  useEffect(() => {
+    const paramKey = searchParams.get('tab');
+    if (paramKey) {
+      const idx = TABS.findIndex((t) => t.key === paramKey);
+      if (idx >= 0) setTab(idx);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (TABS[tab]?.key === 'requests') return;
+    getAdminSupportRequests()
+      .then((d) => setPendingRequestCount(d?.pendingCount || 0))
+      .catch(() => {});
+  }, [tab]);
+
+  const handleTabChange = (_, newIdx) => {
+    setTab(newIdx);
+    const key = TABS[newIdx]?.key;
+    if (key) setSearchParams({ tab: key }, { replace: true });
+  };
 
   return (
     <Box>
@@ -1386,7 +1759,7 @@ export default function AdminPanel() {
         </Box>
 
         <Alert severity="success" sx={{ borderRadius: 2 }}>
-          🔒 <strong>Exclusive Access Zone:</strong> Administrative commands are strictly restricted to <strong>karthik@gmail.com</strong>.
+          🔒 <strong>Exclusive Access Zone:</strong> Administrative commands are strictly restricted to authorized admins (karthik@gmail.com, thoranika@gmail.com, deepika@gmail.com).
           Every action is immutably signed to the audit log.
         </Alert>
       </Box>
@@ -1395,7 +1768,7 @@ export default function AdminPanel() {
       <Paper elevation={0} sx={{ borderRadius: 3, border: '1px solid', borderColor: 'divider', overflow: 'hidden' }}>
         <Tabs
           value={tab}
-          onChange={(_, v) => setTab(v)}
+          onChange={handleTabChange}
           variant="scrollable"
           scrollButtons="auto"
           sx={{
@@ -1423,20 +1796,32 @@ export default function AdminPanel() {
           }}
         >
           {TABS.map((t, i) => (
-            <Tab key={i} label={t.label} icon={t.icon} iconPosition="start" />
+            <Tab
+              key={t.key}
+              label={t.key === 'requests' && pendingRequestCount > 0 ? `${t.label} (${pendingRequestCount})` : t.label}
+              icon={
+                t.key === 'requests' ? (
+                  <Badge badgeContent={pendingRequestCount} color="warning" max={99}>
+                    {t.icon}
+                  </Badge>
+                ) : t.icon
+              }
+              iconPosition="start"
+            />
           ))}
         </Tabs>
 
         <Box sx={{ p: { xs: 2, sm: 3 } }}>
           <TabPanel value={tab} index={0}><OverviewSection /></TabPanel>
-          <TabPanel value={tab} index={1}><UsersSection /></TabPanel>
-          <TabPanel value={tab} index={2}><BankAccountsSection /></TabPanel>
-          <TabPanel value={tab} index={3}><BankTransactionsSection /></TabPanel>
-          <TabPanel value={tab} index={4}><FraudEventsSection /></TabPanel>
-          <TabPanel value={tab} index={5}><ReviewQueueSection /></TabPanel>
-          <TabPanel value={tab} index={6}><BlocklistSection /></TabPanel>
-          <TabPanel value={tab} index={7}><RulesSection /></TabPanel>
-          <TabPanel value={tab} index={8}><AuditLogSection /></TabPanel>
+          <TabPanel value={tab} index={1}><RequestsAlertsSection onCountChange={setPendingRequestCount} /></TabPanel>
+          <TabPanel value={tab} index={2}><UsersSection /></TabPanel>
+          <TabPanel value={tab} index={3}><BankAccountsSection /></TabPanel>
+          <TabPanel value={tab} index={4}><BankTransactionsSection /></TabPanel>
+          <TabPanel value={tab} index={5}><FraudEventsSection /></TabPanel>
+          <TabPanel value={tab} index={6}><ReviewQueueSection /></TabPanel>
+          <TabPanel value={tab} index={7}><BlocklistSection /></TabPanel>
+          <TabPanel value={tab} index={8}><RulesSection /></TabPanel>
+          <TabPanel value={tab} index={9}><AuditLogSection /></TabPanel>
         </Box>
       </Paper>
     </Box>
