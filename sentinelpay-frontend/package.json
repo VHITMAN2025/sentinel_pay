@@ -12,6 +12,7 @@
     "axios-retry": "^4.4.0",
     "date-fns": "^3.6.0",
     "dompurify": "^3.1.6",
+    "jsqr": "^1.4.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-hook-form": "^7.51.5",
@@ -45,23 +46,33 @@
     ],
     "coverageThreshold": {
       "global": {
-        "branches":  50,
+        "branches": 50,
         "functions": 60,
-        "lines":     60,
+        "lines": 60,
         "statements": 60
       }
     }
   },
   "eslintConfig": {
-    "extends": ["react-app"],
+    "extends": [
+      "react-app"
+    ],
     "rules": {
       "no-console": "warn",
       "react-hooks/exhaustive-deps": "warn"
     }
   },
   "browserslist": {
-    "production": [">0.2%", "not dead", "not op_mini all"],
-    "development": ["last 1 chrome version", "last 1 firefox version", "last 1 safari version"]
+    "production": [
+      ">0.2%",
+      "not dead",
+      "not op_mini all"
+    ],
+    "development": [
+      "last 1 chrome version",
+      "last 1 firefox version",
+      "last 1 safari version"
+    ]
   },
   "proxy": "http://localhost:8085"
 }
