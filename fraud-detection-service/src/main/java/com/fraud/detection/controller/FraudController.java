@@ -2,11 +2,14 @@ package com.fraud.detection.controller;
 
 import com.fraud.common.dto.FraudResult;
 import com.fraud.common.dto.TransactionEvent;
+import com.fraud.common.security.UpiThreatAnalyzer;
+import com.fraud.detection.config.FraudRulesProperties;
 import com.fraud.detection.dto.PendingReviewTransactionResponse;
 import com.fraud.detection.model.PaymentRecord;
 import com.fraud.detection.model.ReviewDecision;
 import com.fraud.detection.model.ReviewDecisionRequest;
 import com.fraud.detection.model.UserTransactionHistory;
+import com.fraud.detection.client.BankServiceClient;
 import com.fraud.detection.payment.PaymentProcessorService;
 import com.fraud.detection.service.FraudDetectionService;
 import com.fraud.detection.service.RedisService;
@@ -55,6 +58,8 @@ public class FraudController {
     @Autowired private FraudDetectionService fraudDetectionService;
     @Autowired private RedisService          redisService;
     @Autowired private PaymentProcessorService paymentProcessorService;
+    @Autowired(required = false) private BankServiceClient bankServiceClient;
+    @Autowired(required = false) private FraudRulesProperties fraudRulesProperties;
 
     // ── Health ────────────────────────────────────────────────────────────────
 
@@ -304,6 +309,23 @@ public class FraudController {
         return null;
     }
 
+    /**
+     * GET /api/fraud/my-results
+     * Returns all recent persisted fraud verdicts + transaction metadata for the
+     * authenticated user (from gateway-injected X-User-Email), so charts and
+     * analytics remain dynamic across refreshes and sessions.
+     */
+    @GetMapping("/my-results")
+    public ResponseEntity<?> getMyFraudResults(
+            @RequestHeader(value = "X-User-Email", required = false) String userEmail,
+            HttpServletRequest request) {
+        if (userEmail == null || userEmail.isBlank()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(buildErrorBody(HttpStatus.UNAUTHORIZED, "Authentication required.", request));
+        }
+        return ResponseEntity.ok(redisService.getUserFraudAnalyticsResults(userEmail));
+    }
+
     // ── User History (debug) ──────────────────────────────────────────────────
 
     /**
@@ -354,9 +376,142 @@ public class FraudController {
 
         FraudResult result = fraudDetectionService.analyzeTransaction(event);
         redisService.saveFraudResult(result);
+        if (result.getStatus() == FraudResult.FraudStatus.FRAUD && bankServiceClient != null) {
+            bankServiceClient.recordFraudTransaction(event, result);
+        }
 
         log.info("[FRAUD-CTRL] Direct analysis — txId={} status={} confidence={}",
                 result.getTransactionId(), result.getStatus(), result.getConfidenceScore());
+        return ResponseEntity.ok(result);
+    }
+
+    /**
+     * POST /api/fraud/inspect-link
+     * Real-time QR code / payment link / malware & phishing inspector.
+     * Combines structural URI & malware inspection with live Redis blocklist,
+     * NPCI limits, and payee cold-start/mule telemetry.
+     */
+    @PostMapping("/inspect-link")
+    public ResponseEntity<Map<String, Object>> inspectPaymentLink(
+            @RequestBody Map<String, String> body) {
+
+        String payload = body != null ? body.get("payload") : "";
+        UpiThreatAnalyzer.LinkInspectionReport base = UpiThreatAnalyzer.inspectPayload(payload);
+
+        List<String> findings = new ArrayList<>(base.findings());
+        String threatLevel = base.threatLevel();
+        String category = base.category();
+        boolean safeToProceed = base.safeToProceed();
+        String recommendation = base.recommendation();
+
+        String pa = base.payeeUpiId();
+        if (pa != null && !pa.isBlank() && redisService != null) {
+            boolean blocklisted = redisService.isBlocklisted(pa);
+            if (!blocklisted && bankServiceClient != null) {
+                String payeeEmail = bankServiceClient.resolveUserIdByUpiId(pa);
+                if (payeeEmail != null && !payeeEmail.endsWith("@simulated-bank.in")
+                        && redisService.isBlocklisted(payeeEmail)) {
+                    blocklisted = true;
+                }
+            }
+            if (blocklisted) {
+                threatLevel = "BLOCKED";
+                category = "ADMIN_BLOCKLIST";
+                safeToProceed = false;
+                findings.add(0, "Administrator Blacklist Match: Payee '" + pa + "' or linked account is blocked.");
+                recommendation = "Blocked: Payee is on SentinelPay's administrator blacklist.";
+            }
+
+            if (safeToProceed && base.amount() != null && fraudRulesProperties != null) {
+                if (base.amount().compareTo(fraudRulesProperties.getDailyAmountLimit()) > 0) {
+                    threatLevel = "BLOCKED";
+                    category = "NPCI_LIMIT_EXCEEDED";
+                    safeToProceed = false;
+                    findings.add("QR amount ₹" + base.amount() + " exceeds NPCI ₹" + fraudRulesProperties.getDailyAmountLimit() + " cap.");
+                    recommendation = "Blocked: Requested QR amount violates India's NPCI UPI daily cap.";
+                } else if (base.amount().compareTo(fraudRulesProperties.getHighAmountThreshold()) > 0) {
+                    threatLevel = "WARNING";
+                    category = "HIGH_VALUE_REVIEW";
+                    findings.add("High-value QR amount ₹" + base.amount() + " exceeds ₹" + fraudRulesProperties.getHighAmountThreshold() + " review threshold.");
+                    recommendation = "Verify merchant carefully — this high-value transfer will require confirmation.";
+                }
+            }
+
+            if (!"BLOCKED".equals(threatLevel)) {
+                var payeeStats = redisService.getPayeeStats(pa);
+                if (payeeStats != null && payeeStats.getRecentTimestamps() != null
+                        && payeeStats.getRecentTimestamps().size() >= 5) {
+                    threatLevel = "WARNING";
+                    category = "MULE_SURGE_WARNING";
+                    findings.add("Surge alert: '" + pa + "' received " + payeeStats.getRecentTimestamps().size() + " recent rapid inflows.");
+                    recommendation = "Exercise caution — payee is showing unusually rapid inflow velocity.";
+                }
+            }
+        }
+
+        if ("BLOCKED".equals(threatLevel) && redisService != null) {
+            redisService.recordAdminAudit("LINK_QR_BLOCKED",
+                    pa != null ? pa : (payload != null && payload.length() > 60 ? payload.substring(0, 60) : String.valueOf(payload)),
+                    category + ": " + String.join("; ", findings));
+        }
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("threatLevel", threatLevel);
+        response.put("category", category);
+        response.put("safeToProceed", safeToProceed);
+        response.put("inputType", base.inputType());
+        response.put("payeeUpiId", pa);
+        response.put("payeeName", base.payeeName());
+        response.put("amount", base.amount());
+        response.put("note", base.note());
+        response.put("findings", findings);
+        response.put("recommendation", recommendation);
+        return ResponseEntity.ok(response);
+    }
+
+    /**
+     * GET /api/fraud/account-status
+     * Returns whether the authenticated user (or queried email/UPI) is blocked by an admin,
+     * along with the block reason and timestamp so the website & API gateway can restrict actions
+     * and show a clear notification with only Contact Admin available.
+     */
+    @GetMapping("/account-status")
+    public ResponseEntity<Map<String, Object>> getAccountBlockStatus(
+            @RequestHeader(value = "X-User-Email", required = false) String userEmail,
+            @RequestParam(value = "email", required = false) String queryEmail,
+            @RequestParam(value = "upiId", required = false) String upiId) {
+
+        String effectiveEmail = (userEmail != null && !userEmail.isBlank())
+                ? userEmail.trim()
+                : (queryEmail != null && !queryEmail.isBlank() ? queryEmail.trim() : null);
+
+        Map<String, String> entry = null;
+        if (redisService != null) {
+            if (effectiveEmail != null) {
+                entry = redisService.getBlocklistEntry(effectiveEmail);
+            }
+            String candidateUpi = (upiId != null && !upiId.isBlank()) ? upiId.trim() : null;
+            if (entry == null && candidateUpi == null && effectiveEmail != null && bankServiceClient != null) {
+                candidateUpi = bankServiceClient.resolveUpiIdByEmail(effectiveEmail);
+            }
+            if (entry == null && candidateUpi != null) {
+                entry = redisService.getBlocklistEntry(candidateUpi);
+            }
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (entry != null) {
+            String reason = entry.getOrDefault("reason", "Restricted by SentinelPay administrator");
+            result.put("blocked", true);
+            result.put("reason", reason);
+            result.put("blockedAt", entry.getOrDefault("addedAt", ""));
+            result.put("blockedItem", entry.getOrDefault("item", effectiveEmail != null ? effectiveEmail : ""));
+            result.put("linkedItem", entry.getOrDefault("linkedItem", ""));
+            result.put("message", "Your account has been blocked by an administrator (" + reason
+                    + "). All operations are restricted — you can only contact admin.");
+        } else {
+            result.put("blocked", false);
+        }
         return ResponseEntity.ok(result);
     }
 

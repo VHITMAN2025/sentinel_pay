@@ -110,6 +110,7 @@ export default function Transactions() {
   const [pendingReviewsError, setPendingReviewsError] = useState('');
   const [reviewActionId, setReviewActionId] = useState('');
   const [approvalCandidate, setApprovalCandidate] = useState(null);
+  const [accountTxSearch, setAccountTxSearch] = useState('');
 
   // Legacy transaction submit form
   const [form, setForm] = useState({
@@ -307,8 +308,8 @@ export default function Transactions() {
           ) : pendingReviews.length === 0 ? (
             <Alert severity="info">No payments are waiting for your decision.</Alert>
           ) : (
-            <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
-              <Table size="small">
+            <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2, maxHeight: 360, overflowY: 'auto' }}>
+              <Table size="small" stickyHeader>
                 <TableHead>
                   <TableRow>
                     {['Transaction ID', 'Amount', 'Payee', 'Estimated fraud risk', 'Reason', 'Actions'].map((heading) => (
@@ -397,6 +398,17 @@ export default function Transactions() {
           <Typography variant="body2" color="text.secondary" mb={2}>
             Persisted bank ledger entries for this account. Sent and received entries appear after a SAFE payment or a payer-approved REVIEW payment completes.
           </Typography>
+          <TextField
+            size="small"
+            fullWidth
+            placeholder="Filter your transactions by ID or direction (Sent / Received / Refund)…"
+            value={accountTxSearch}
+            onChange={(e) => setAccountTxSearch(e.target.value)}
+            sx={{ mb: 2 }}
+            InputProps={{
+              startAdornment: <SearchIcon sx={{ color: 'text.secondary', mr: 1, fontSize: 18 }} />,
+            }}
+          />
           {accountHistoryError && <Alert severity="error" sx={{ mb: 2 }}>{accountHistoryError}</Alert>}
           {accountHistoryLoading ? (
             <Box sx={{ display: 'flex', justifyContent: 'center', py: 3 }}>
@@ -405,8 +417,8 @@ export default function Transactions() {
           ) : accountHistory.length === 0 ? (
             <Alert severity="info">No completed money movements yet. REVIEW and FRAUD transactions do not appear here because they move no funds.</Alert>
           ) : (
-            <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
-              <Table size="small">
+            <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2, maxHeight: 420, overflowY: 'auto' }}>
+              <Table size="small" stickyHeader>
                 <TableHead>
                   <TableRow>
                     {['Direction', 'Amount', 'Balance after', 'Transaction ID', 'Date'].map((heading) => (
@@ -415,7 +427,17 @@ export default function Transactions() {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {accountHistory.map((entry, index) => {
+                  {accountHistory
+                    .filter((entry) => {
+                      const q = accountTxSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      const direction = entry.type === 'DEBIT' ? 'sent'
+                        : entry.type === 'REFUND' ? 'refund received' : 'received';
+                      return (entry.transactionId || '').toLowerCase().includes(q)
+                        || (entry.type || '').toLowerCase().includes(q)
+                        || direction.includes(q);
+                    })
+                    .map((entry, index) => {
                     const direction = entry.type === 'DEBIT' ? 'Sent'
                       : entry.type === 'REFUND' ? 'Refund received' : 'Received';
                     const isOutgoing = entry.type === 'DEBIT';
@@ -576,8 +598,8 @@ export default function Transactions() {
               <ReplayIcon color="action" />
               <Typography variant="h6" fontWeight={700}>Analysis Submissions (This Session)</Typography>
             </Box>
-            <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
-              <Table size="small">
+            <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2, maxHeight: 360, overflowY: 'auto' }}>
+              <Table size="small" stickyHeader>
                 <TableHead>
                   <TableRow sx={{ bgcolor: 'grey.50' }}>
                     {['Transaction ID', 'Amount', 'Location', 'Category', 'Fraud', 'Status', 'Submitted', ''].map((h) => (

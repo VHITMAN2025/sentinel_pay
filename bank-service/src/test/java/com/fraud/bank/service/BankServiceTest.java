@@ -42,7 +42,7 @@ class BankServiceTest {
                 .balanceAfter(new BigDecimal("9500.00"))
                 .appliedAt(appliedAt)
                 .build();
-        when(bankTransactionRepository.findTop100ByUserIdOrderByAppliedAtDesc("payer@example.com"))
+        when(bankTransactionRepository.findTop500ByUserIdOrderByAppliedAtDesc("payer@example.com"))
                 .thenReturn(List.of(debit));
 
         List<BankTransactionResponse> history = bankService.getTransactionHistory("payer@example.com");
@@ -53,6 +53,6 @@ class BankServiceTest {
         assertEquals(new BigDecimal("500.00"), history.get(0).getAmount());
         assertEquals(new BigDecimal("9500.00"), history.get(0).getBalanceAfter());
         assertEquals(appliedAt, history.get(0).getAppliedAt());
-        verify(bankTransactionRepository).findTop100ByUserIdOrderByAppliedAtDesc("payer@example.com");
+        verify(bankTransactionRepository).findTop500ByUserIdOrderByAppliedAtDesc("payer@example.com");
     }
 }

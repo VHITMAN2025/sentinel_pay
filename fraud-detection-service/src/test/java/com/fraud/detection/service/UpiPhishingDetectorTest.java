@@ -1,5 +1,6 @@
 package com.fraud.detection.service;
 
+import com.fraud.common.security.UpiThreatAnalyzer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -55,5 +56,68 @@ class UpiPhishingDetectorTest {
 
         UpiPhishingDetector.PhishingCheckResult result2 = detector.checkPayeeUpi("sharma.groceries@okhdfcbank");
         assertFalse(result2.isFlagged());
+    }
+
+    @Test
+    void detectsLeetspeakHomoglyphsAndTransposition() {
+        var leetAmazon = detector.checkPayeeUpi("amaz0n@upi");
+        assertTrue(leetAmazon.isFlagged());
+        assertEquals("amazon", leetAmazon.getMatchedBrand());
+
+        var leetGpay = detector.checkPayeeUpi("g00glepay.refund@ybl");
+        assertTrue(leetGpay.isFlagged());
+
+        var leetPaytm = detector.checkPayeeUpi("p4ytm@upi");
+        assertTrue(leetPaytm.isFlagged());
+        assertEquals("paytm", leetPaytm.getMatchedBrand());
+
+        // "gpya" is 1 Damerau-Levenshtein transposition from 4-char brand "gpay"
+        var transposed = detector.checkPayeeUpi("gpya@upi");
+        assertTrue(transposed.isFlagged());
+        assertEquals("gpay", transposed.getMatchedBrand());
+    }
+
+    @Test
+    void detectsGluedBrandCompoundAndSuspiciousPspDomain() {
+        var glued = detector.checkPayeeUpi("paytmcare@upi");
+        assertTrue(glued.isFlagged());
+        assertEquals("paytm", glued.getMatchedBrand());
+
+        var fakePsp = detector.checkPayeeUpi("merchant123@verify");
+        assertTrue(fakePsp.isFlagged());
+        assertEquals("verify", fakePsp.getMatchedBrand());
+    }
+
+    @Test
+    void inspectsMalwareLinksXssAndQrPayloads() {
+        var apkReport = UpiThreatAnalyzer.inspectPayload("https://pay-verify-bonus.xyz/upi-reward.apk");
+        assertEquals("BLOCKED", apkReport.threatLevel());
+        assertEquals("MALWARE_DOWNLOAD", apkReport.category());
+        assertFalse(apkReport.safeToProceed());
+
+        var xssReport = UpiThreatAnalyzer.inspectPayload("javascript:alert(document.cookie)");
+        assertEquals("BLOCKED", xssReport.threatLevel());
+        assertEquals("SCRIPT_INJECTION", xssReport.category());
+        assertFalse(xssReport.safeToProceed());
+
+        var shortenerReport = UpiThreatAnalyzer.inspectPayload("https://bit.ly/free-paytm-reward");
+        assertEquals("BLOCKED", shortenerReport.threatLevel());
+        assertFalse(shortenerReport.safeToProceed());
+
+        var collectQr = UpiThreatAnalyzer.inspectPayload("upi://collect?pa=vendor@upi&am=500");
+        assertEquals("WARNING", collectQr.threatLevel());
+        assertEquals("SUSPICIOUS_COLLECT_OR_MANDATE_QR", collectQr.category());
+        assertFalse(collectQr.safeToProceed());
+
+        var embeddedUrlQr = UpiThreatAnalyzer.inspectPayload("upi://pay?pa=shop@upi&am=100&url=https://evil.xyz/payload.apk");
+        assertEquals("BLOCKED", embeddedUrlQr.threatLevel());
+        assertEquals("QR_EMBEDDED_MALICIOUS_LINK", embeddedUrlQr.category());
+        assertFalse(embeddedUrlQr.safeToProceed());
+
+        var safeQr = UpiThreatAnalyzer.inspectPayload("upi://pay?pa=sharma.groceries@okhdfcbank&pn=Sharma%20Groceries&am=250&tn=Groceries");
+        assertEquals("SAFE", safeQr.threatLevel());
+        assertTrue(safeQr.safeToProceed());
+        assertEquals("sharma.groceries@okhdfcbank", safeQr.payeeUpiId());
+        assertEquals("Sharma Groceries", safeQr.payeeName());
     }
 }

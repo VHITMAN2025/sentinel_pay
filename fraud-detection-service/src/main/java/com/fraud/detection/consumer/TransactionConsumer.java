@@ -3,10 +3,12 @@ package com.fraud.detection.consumer;
 import com.fraud.common.dto.FraudResult;
 import com.fraud.common.dto.FraudResult.FraudStatus;
 import com.fraud.common.dto.TransactionEvent;
+import com.fraud.detection.client.BankServiceClient;
 import com.fraud.detection.payment.PaymentProcessorService;
 import com.fraud.detection.service.FraudDetectionService;
 import com.fraud.detection.service.RedisService;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,6 +57,7 @@ public class TransactionConsumer {
     @Autowired private RedisService            redisService;
     @Autowired private PaymentProcessorService paymentProcessorService;
     @Autowired private MeterRegistry           meterRegistry;
+    @Autowired(required = false) private BankServiceClient bankServiceClient;
 
     // Used to manually route business-failure events to the DLQ.
     // Same bean as the DLQ recoverer in KafkaConsumerConfig — JsonSerializer backed,
@@ -163,6 +166,16 @@ public class TransactionConsumer {
             } else {
                 meterRegistry.counter("fraud.blocked").increment();
             }
+            Timer.builder("fraud.analysis.latency")
+                    .description("End-to-end fraud detection pipeline latency")
+                    .register(meterRegistry)
+                    .record(elapsedMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            redisService.recordDetectionLatency(
+                    result.getTransactionId(),
+                    result.getStatus() != null ? result.getStatus().name() : "UNKNOWN",
+                    result.getDetectionLayer(),
+                    elapsedMs
+            );
 
             // ── Step 6: Payment Processing (SAFE only) ───────────────────────
             if (FraudStatus.SAFE == result.getStatus()) {
@@ -172,6 +185,9 @@ public class TransactionConsumer {
                 log.info("[TX-LIFECYCLE] REVIEW awaiting payer decision txId={}",
                         event.getTransactionId());
             } else {
+                if (FraudStatus.FRAUD == result.getStatus() && bankServiceClient != null) {
+                    bankServiceClient.recordFraudTransaction(event, result);
+                }
                 log.info("[TX-LIFECYCLE] BLOCKED txId={} status={} — no money movement",
                         event.getTransactionId(), result.getStatus());
             }

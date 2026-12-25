@@ -55,6 +55,7 @@ import PsychologyIcon         from '@mui/icons-material/Psychology';
 import NotificationsActiveIcon from '@mui/icons-material/NotificationsActive';
 import PlayArrowIcon          from '@mui/icons-material/PlayArrow';
 import VpnKeyIcon             from '@mui/icons-material/VpnKey';
+import SpeedIcon              from '@mui/icons-material/Speed';
 
 import { useAuth }   from '../../context/AuthContext';
 import toast         from 'react-hot-toast';
@@ -63,10 +64,11 @@ import {
   getAdminStats, getSystemHealth, getAdminUsers,
   getAdminBankAccounts, updateBankAccountStatus, adjustBankAccountBalance,
   unlockAccountUpiPin,
-  getAdminBankTransactions, getAdminFraudTransactions, getAdminReviewQueue,
+  getAdminBankTransactions, getAdminFraudTransactions, getAdminMysqlFraudTransactions, getAdminReviewQueue,
   submitAdminReview, getAdminFraudRules, updateAdminFraudRules,
   getAdminBlocklist, addToBlocklist, removeFromBlocklist, getAdminAuditLogs,
   getAdminSupportRequests, resolveAdminSupportRequest, rejectAdminSupportRequest,
+  getAdminPerformanceMetrics, runAdminDetectionBenchmark,
 } from '../../api/adminApi';
 
 // ── Formatters ────────────────────────────────────────────────────────────────
@@ -385,19 +387,61 @@ function OverviewSection() {
 // ══════════════════════════════════════════════════════════════════════════════
 //  SECTION 1: Users
 // ══════════════════════════════════════════════════════════════════════════════
-function UsersSection() {
-  const [users, setUsers]     = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch]   = useState('');
+function UsersSection({ onInspectUserTx }) {
+  const [users, setUsers]         = useState([]);
+  const [blocklist, setBlocklist] = useState(new Set());
+  const [loading, setLoading]     = useState(true);
+  const [search, setSearch]       = useState('');
+  const [busyEmail, setBusyEmail] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
-    try { const d = await getAdminUsers(); setUsers(d || []); }
-    catch { toast.error('Failed to load users'); }
-    finally { setLoading(false); }
+    try {
+      const [uData, bData] = await Promise.all([
+        getAdminUsers(),
+        getAdminBlocklist().catch(() => []),
+      ]);
+      setUsers(uData || []);
+      setBlocklist(new Set((bData || []).map((b) => (b.item || '').trim().toLowerCase())));
+    } catch {
+      toast.error('Failed to load users');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  const isUserBlocked = (u) => {
+    const emailKey = (u.email || '').trim().toLowerCase();
+    const upiKey = (u.upiId || '').trim().toLowerCase();
+    return (emailKey && blocklist.has(emailKey)) || (upiKey && blocklist.has(upiKey));
+  };
+
+  const handleToggleBlockUser = async (u) => {
+    setBusyEmail(u.email);
+    try {
+      if (isUserBlocked(u)) {
+        await removeFromBlocklist(u.email, true);
+        if (u.upiId) await removeFromBlocklist(u.upiId, true);
+        toast.success(`Unblocked ${u.email} and ${u.upiId}`);
+      } else {
+        await addToBlocklist({
+          item: u.email,
+          type: 'USER_EMAIL',
+          linkedItem: u.upiId || '',
+          linkedType: 'UPI_ID',
+          reason: `Admin blocked user (${u.email} + ${u.upiId})`,
+        });
+        toast.success(`Blocked ${u.email} (Gmail) & ${u.upiId} (UPI ID)`);
+      }
+      await load();
+    } catch {
+      toast.error('Failed to update user block status');
+    } finally {
+      setBusyEmail('');
+    }
+  };
 
   const filtered = users.filter(u =>
     [u.name, u.email, u.upiId, u.role].some(f => (f || '').toLowerCase().includes(search.toLowerCase()))
@@ -426,47 +470,85 @@ function UsersSection() {
       </Box>
 
       {loading ? <LinearProgress /> : (
-        <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
-          <Table size="small">
+        <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, maxHeight: 460, overflowY: 'auto' }}>
+          <Table size="small" stickyHeader>
             <TableHead>
               <TableRow>
                 <TableCell>User</TableCell>
                 <TableCell>Email Address</TableCell>
                 <TableCell>UPI ID</TableCell>
                 <TableCell>Access Role</TableCell>
+                <TableCell>Block Status</TableCell>
+                <TableCell align="center">Actions</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
-              {filtered.map((u) => (
-                <TableRow key={u.id} hover>
-                  <TableCell>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                      <Avatar sx={{ width: 32, height: 32, fontSize: 13, fontWeight: 700, bgcolor: 'primary.main', color: '#fff' }}>
-                        {(u.name || '?')[0].toUpperCase()}
-                      </Avatar>
-                      <Box>
-                        <Typography variant="body2" fontWeight={700} color="text.primary">
-                          {u.name}
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          ID: #{u.id}
-                        </Typography>
+              {filtered.map((u) => {
+                const blocked = isUserBlocked(u);
+                const busy = busyEmail === u.email;
+                return (
+                  <TableRow key={u.id} hover>
+                    <TableCell>
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                        <Avatar sx={{ width: 32, height: 32, fontSize: 13, fontWeight: 700, bgcolor: blocked ? 'error.main' : 'primary.main', color: '#fff' }}>
+                          {(u.name || '?')[0].toUpperCase()}
+                        </Avatar>
+                        <Box>
+                          <Typography variant="body2" fontWeight={700} color="text.primary">
+                            {u.name}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            ID: #{u.id}
+                          </Typography>
+                        </Box>
                       </Box>
-                    </Box>
-                  </TableCell>
-                  <TableCell sx={{ color: 'text.primary', fontWeight: 500 }}>{u.email}</TableCell>
-                  <TableCell sx={{ fontFamily: 'monospace', fontWeight: 600, color: 'primary.main' }}>
-                    {u.upiId}
-                  </TableCell>
-                  <TableCell><StatusChip value={u.role} /></TableCell>
-                </TableRow>
-              ))}
+                    </TableCell>
+                    <TableCell sx={{ color: 'text.primary', fontWeight: 500 }}>{u.email}</TableCell>
+                    <TableCell sx={{ fontFamily: 'monospace', fontWeight: 600, color: 'primary.main' }}>
+                      {u.upiId}
+                    </TableCell>
+                    <TableCell><StatusChip value={u.role} /></TableCell>
+                    <TableCell>
+                      <Chip
+                        size="small"
+                        label={blocked ? 'BLOCKED (Gmail + UPI)' : 'ACTIVE'}
+                        color={blocked ? 'error' : 'success'}
+                        variant={blocked ? 'filled' : 'outlined'}
+                        sx={{ fontWeight: 700 }}
+                      />
+                    </TableCell>
+                    <TableCell align="center">
+                      <Stack direction="row" spacing={1} justifyContent="center">
+                        {onInspectUserTx && (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            onClick={() => onInspectUserTx(u.email)}
+                          >
+                            View Txns
+                          </Button>
+                        )}
+                        <Button
+                          size="small"
+                          variant={blocked ? 'outlined' : 'contained'}
+                          color={blocked ? 'success' : 'error'}
+                          disabled={busy || u.role === 'ROLE_ADMIN'}
+                          startIcon={blocked ? <CheckCircleIcon /> : <BlockIcon />}
+                          onClick={() => handleToggleBlockUser(u)}
+                        >
+                          {busy ? 'Saving...' : blocked ? 'Unblock' : 'Block User'}
+                        </Button>
+                      </Stack>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </TableContainer>
       )}
       <Typography variant="caption" color="text.secondary" sx={{ mt: 1.5, display: 'block' }}>
-        Showing {filtered.length} of {users.length} registered accounts
+        Showing {filtered.length} of {users.length} registered accounts (blocking enforces both Gmail and UPI ID denial)
       </Typography>
     </Box>
   );
@@ -669,50 +751,82 @@ function BankAccountsSection() {
 // ══════════════════════════════════════════════════════════════════════════════
 //  SECTION 3: Bank Transactions Ledger
 // ══════════════════════════════════════════════════════════════════════════════
-function BankTransactionsSection() {
+function BankTransactionsSection({ initialSearch = '' }) {
   const [txs, setTxs]         = useState([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch]   = useState('');
+  const [search, setSearch]   = useState(initialSearch);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    setSearch(initialSearch);
+  }, [initialSearch]);
+
+  const load = useCallback(async (emailQuery = '') => {
     setLoading(true);
-    try { const d = await getAdminBankTransactions(); setTxs(d || []); }
-    catch { toast.error('Failed to load transactions'); }
+    try {
+      const q = (emailQuery || '').trim();
+      const d = await getAdminBankTransactions(q.includes('@') ? q : '');
+      setTxs(d || []);
+    } catch { toast.error('Failed to load transactions'); }
     finally { setLoading(false); }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(initialSearch); }, [load, initialSearch]);
 
-  const filtered = txs.filter(t => (t.transactionId || '').toLowerCase().includes(search.toLowerCase()));
+  const filtered = txs.filter((t) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (t.transactionId || '').toLowerCase().includes(q)
+      || (t.userId || '').toLowerCase().includes(q)
+      || (t.type || '').toLowerCase().includes(q);
+  });
 
   return (
     <Box>
-      <Box sx={{ display: 'flex', gap: 2, mb: 2.5, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-        <TextField
-          size="small"
-          placeholder="Search by transaction ID…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          InputProps={{
-            startAdornment: (
-              <InputAdornment position="start">
-                <SearchIcon sx={{ color: 'text.secondary', fontSize: 20 }} />
-              </InputAdornment>
-            ),
-          }}
-          sx={{ width: { xs: '100%', sm: 340 } }}
-        />
-        <Button size="small" startIcon={<RefreshIcon />} onClick={load} variant="outlined">
+      <Box sx={{ display: 'flex', gap: 1.5, mb: 2.5, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', flex: 1 }}>
+          <TextField
+            size="small"
+            placeholder="Search by user Gmail or transaction ID…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') load(search);
+            }}
+            InputProps={{
+              startAdornment: (
+                <InputAdornment position="start">
+                  <SearchIcon sx={{ color: 'text.secondary', fontSize: 20 }} />
+                </InputAdornment>
+              ),
+            }}
+            sx={{ width: { xs: '100%', sm: 340 } }}
+          />
+          <Button size="small" variant="contained" onClick={() => load(search)}>
+            Search User
+          </Button>
+          {search && (
+            <Button size="small" onClick={() => { setSearch(''); load(''); }}>
+              Clear
+            </Button>
+          )}
+          {search && (
+            <Button size="small" onClick={() => { setSearch(''); load(''); }}>
+              Clear
+            </Button>
+          )}
+        </Box>
+        <Button size="small" startIcon={<RefreshIcon />} onClick={() => load(search)} variant="outlined">
           Refresh Ledger
         </Button>
       </Box>
 
       {loading ? <LinearProgress /> : (
-        <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
-          <Table size="small">
+        <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, maxHeight: 460, overflowY: 'auto' }}>
+          <Table size="small" stickyHeader>
             <TableHead>
               <TableRow>
                 <TableCell>Transaction ID</TableCell>
+                <TableCell>User (Gmail)</TableCell>
                 <TableCell>Operation</TableCell>
                 <TableCell align="right">Amount</TableCell>
                 <TableCell align="right">Resulting Balance</TableCell>
@@ -724,6 +838,9 @@ function BankTransactionsSection() {
                 <TableRow key={i} hover>
                   <TableCell sx={{ fontFamily: 'monospace', fontWeight: 600, color: 'text.primary' }}>
                     {tx.transactionId}
+                  </TableCell>
+                  <TableCell sx={{ color: 'text.primary', fontWeight: 500 }}>
+                    {tx.userId || '—'}
                   </TableCell>
                   <TableCell>
                     <Chip
@@ -757,7 +874,7 @@ function BankTransactionsSection() {
         </TableContainer>
       )}
       <Typography variant="caption" color="text.secondary" sx={{ mt: 1.5, display: 'block' }}>
-        Displaying {filtered.length} of {txs.length} recent ledger transactions
+        Displaying {filtered.length} of {txs.length} bank ledger transactions (up to 500 recent records per search)
       </Typography>
     </Box>
   );
@@ -766,27 +883,70 @@ function BankTransactionsSection() {
 // ══════════════════════════════════════════════════════════════════════════════
 //  SECTION 4: Fraud Events
 // ══════════════════════════════════════════════════════════════════════════════
-function FraudEventsSection() {
+function FraudEventsSection({ initialSearch = '' }) {
   const [events, setEvents]   = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter]   = useState('ALL');
+  const [search, setSearch]   = useState(initialSearch);
+  const [source, setSource]   = useState('redis'); // 'redis' | 'mysql'
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    setSearch(initialSearch);
+  }, [initialSearch]);
+
+  const load = useCallback(async (emailQuery = '', activeSource = source) => {
     setLoading(true);
-    try { const d = await getAdminFraudTransactions(); setEvents(d || []); }
-    catch { toast.error('Failed to load fraud events'); }
+    try {
+      const q = (emailQuery || '').trim();
+      if (activeSource === 'mysql') {
+        const d = await getAdminMysqlFraudTransactions(q);
+        setEvents((d || []).map((row) => ({
+          ...row,
+          status: row.fraudStatus || 'FRAUD',
+          analyzedAt: row.detectedAt,
+        })));
+      } else {
+        const d = await getAdminFraudTransactions(q);
+        setEvents(d || []);
+      }
+    } catch { toast.error('Failed to load fraud events'); }
     finally { setLoading(false); }
-  }, []);
+  }, [source]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(initialSearch, source); }, [load, initialSearch, source]);
 
-  const filtered = events.filter(e => filter === 'ALL' || (e.status || '').toUpperCase() === filter);
+  const filtered = events.filter((e) => {
+    const verdictOk = source === 'mysql' || filter === 'ALL' || (e.status || '').toUpperCase() === filter;
+    if (!verdictOk) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (e.userId || '').toLowerCase().includes(q)
+      || (e.transactionId || '').toLowerCase().includes(q)
+      || (e.payeeUpiId || '').toLowerCase().includes(q)
+      || (e.reason || '').toLowerCase().includes(q);
+  });
 
   return (
     <Box>
       <Box sx={{ display: 'flex', gap: 1.5, mb: 2.5, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-        <Box sx={{ display: 'flex', gap: 1 }}>
-          {['ALL', 'FRAUD', 'REVIEW', 'SAFE'].map(f => (
+        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Chip
+            label="Live Cache (All Verdicts)"
+            onClick={() => setSource('redis')}
+            color={source === 'redis' ? 'primary' : 'default'}
+            variant={source === 'redis' ? 'filled' : 'outlined'}
+            sx={{ fontWeight: 700 }}
+            clickable
+          />
+          <Chip
+            label="MySQL (fraud_transactions)"
+            onClick={() => setSource('mysql')}
+            color={source === 'mysql' ? 'error' : 'default'}
+            variant={source === 'mysql' ? 'filled' : 'outlined'}
+            sx={{ fontWeight: 700 }}
+            clickable
+          />
+          {source === 'redis' && ['ALL', 'FRAUD', 'REVIEW', 'SAFE'].map(f => (
             <Chip
               key={f}
               label={f}
@@ -797,15 +957,40 @@ function FraudEventsSection() {
               clickable
             />
           ))}
+          <TextField
+            size="small"
+            placeholder="Search by user Gmail, UPI, or tx ID…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') load(search, source);
+            }}
+            InputProps={{
+              startAdornment: (
+                <InputAdornment position="start">
+                  <SearchIcon sx={{ color: 'text.secondary', fontSize: 18 }} />
+                </InputAdornment>
+              ),
+            }}
+            sx={{ width: { xs: '100%', sm: 290 }, ml: { sm: 1 } }}
+          />
+          <Button size="small" variant="contained" onClick={() => load(search, source)}>
+            Search User
+          </Button>
+          {search && (
+            <Button size="small" onClick={() => { setSearch(''); load('', source); }}>
+              Clear
+            </Button>
+          )}
         </Box>
-        <Button size="small" startIcon={<RefreshIcon />} onClick={load} variant="outlined">
+        <Button size="small" startIcon={<RefreshIcon />} onClick={() => load(search, source)} variant="outlined">
           Refresh Events
         </Button>
       </Box>
 
       {loading ? <LinearProgress /> : (
-        <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
-          <Table size="small">
+        <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, maxHeight: 460, overflowY: 'auto' }}>
+          <Table size="small" stickyHeader>
             <TableHead>
               <TableRow>
                 <TableCell>Transaction ID</TableCell>
@@ -1010,34 +1195,62 @@ function ReviewQueueSection() {
 // ══════════════════════════════════════════════════════════════════════════════
 function BlocklistSection() {
   const [list, setList]       = useState([]);
+  const [users, setUsers]     = useState([]);
   const [loading, setLoading] = useState(true);
   const [addDlg, setAddDlg]   = useState(false);
   const [form, setForm]       = useState({ item: '', type: 'UPI_ID', reason: '' });
 
   const load = useCallback(async () => {
     setLoading(true);
-    try { const d = await getAdminBlocklist(); setList(d || []); }
-    catch { toast.error('Failed to load blocklist'); }
+    try {
+      const [d, u] = await Promise.all([
+        getAdminBlocklist(),
+        getAdminUsers().catch(() => []),
+      ]);
+      setList(d || []);
+      setUsers(u || []);
+    } catch { toast.error('Failed to load blocklist'); }
     finally { setLoading(false); }
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
   const handleAdd = async () => {
-    if (!form.item.trim()) { toast.error('Item is required'); return; }
+    const rawItem = form.item.trim();
+    if (!rawItem) { toast.error('Item is required'); return; }
+    const lower = rawItem.toLowerCase();
+    const matchedUser = users.find((u) =>
+      (u.email || '').toLowerCase() === lower || (u.upiId || '').toLowerCase() === lower
+    );
+
+    const payload = { ...form, item: rawItem };
+    if (matchedUser) {
+      if ((matchedUser.email || '').toLowerCase() === lower && matchedUser.upiId) {
+        payload.linkedItem = matchedUser.upiId;
+        payload.linkedType = 'UPI_ID';
+      } else if ((matchedUser.upiId || '').toLowerCase() === lower && matchedUser.email) {
+        payload.linkedItem = matchedUser.email;
+        payload.linkedType = 'USER_EMAIL';
+      }
+    }
+
     try {
-      await addToBlocklist(form);
-      toast.success(`${form.item} added to blacklist`);
+      const res = await addToBlocklist(payload);
+      toast.success(res?.message || `${rawItem} added to blacklist`);
       setAddDlg(false);
       setForm({ item: '', type: 'UPI_ID', reason: '' });
       load();
     } catch { toast.error('Failed to add to blocklist'); }
   };
 
-  const handleRemove = async (item) => {
+  const handleRemove = async (entry) => {
     try {
-      await removeFromBlocklist(item);
-      toast.success(`${item} removed from blacklist`);
+      await removeFromBlocklist(entry.item, Boolean(entry.linkedItem));
+      toast.success(
+        entry.linkedItem
+          ? `Removed ${entry.item} and linked ${entry.linkedItem} from blacklist`
+          : `${entry.item} removed from blacklist`
+      );
       load();
     } catch { toast.error('Failed to remove'); }
   };
@@ -1046,7 +1259,7 @@ function BlocklistSection() {
     <Box>
       <Box sx={{ display: 'flex', gap: 2, mb: 2.5, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <Alert severity="error" sx={{ flex: 1, py: 0.5 }}>
-          Entities on this blacklist are <strong>immediately rejected</strong> by the fraud engine at Layer 0 prior to rule processing.
+          Entities on this blacklist are <strong>immediately rejected</strong> by the fraud engine at Layer 0 prior to rule processing. Blocking a user by Gmail or UPI ID automatically blocks <strong>both</strong>.
         </Alert>
         <Box sx={{ display: 'flex', gap: 1 }}>
           <Button size="small" startIcon={<AddCircleIcon />} variant="contained" color="error" onClick={() => setAddDlg(true)}>
@@ -1069,12 +1282,13 @@ function BlocklistSection() {
           </Typography>
         </Card>
       ) : (
-        <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
-          <Table size="small">
+        <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, maxHeight: 460, overflowY: 'auto' }}>
+          <Table size="small" stickyHeader>
             <TableHead>
               <TableRow>
                 <TableCell>Blacklisted Entity</TableCell>
                 <TableCell>Entity Type</TableCell>
+                <TableCell>Linked Pair</TableCell>
                 <TableCell>Justification / Reason</TableCell>
                 <TableCell>Added On</TableCell>
                 <TableCell align="center">Remove</TableCell>
@@ -1089,13 +1303,16 @@ function BlocklistSection() {
                   <TableCell>
                     <Chip label={entry.type} size="small" color="error" variant="outlined" sx={{ fontWeight: 700 }} />
                   </TableCell>
+                  <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.8rem', color: 'text.secondary' }}>
+                    {entry.linkedItem ? <Chip size="small" label={entry.linkedItem} variant="outlined" /> : '—'}
+                  </TableCell>
                   <TableCell sx={{ color: 'text.primary' }}>{entry.reason}</TableCell>
                   <TableCell sx={{ color: 'text.secondary', fontSize: '0.8125rem' }}>
                     {fmtDate(entry.addedAt)}
                   </TableCell>
                   <TableCell align="center">
-                    <Tooltip title="Remove from blacklist">
-                      <IconButton size="small" color="error" onClick={() => handleRemove(entry.item)}>
+                    <Tooltip title={entry.linkedItem ? `Remove ${entry.item} & ${entry.linkedItem}` : 'Remove from blacklist'}>
+                      <IconButton size="small" color="error" onClick={() => handleRemove(entry)}>
                         <DeleteIcon fontSize="small" />
                       </IconButton>
                     </Tooltip>
@@ -1118,8 +1335,8 @@ function BlocklistSection() {
               label="Entity Type"
               onChange={(e) => setForm(f => ({ ...f, type: e.target.value }))}
             >
-              <MenuItem value="UPI_ID">UPI ID (e.g. scammer@upi)</MenuItem>
-              <MenuItem value="USER_ID">User Email / Account</MenuItem>
+              <MenuItem value="UPI_ID">UPI ID (auto-blocks linked Gmail too)</MenuItem>
+              <MenuItem value="USER_EMAIL">User Gmail (auto-blocks linked UPI ID too)</MenuItem>
               <MenuItem value="LOCATION">City / Location</MenuItem>
               <MenuItem value="DEVICE">Device Fingerprint</MenuItem>
             </Select>
@@ -1385,8 +1602,8 @@ async function executeRequestedAdminAction(req) {
 
     case 'REMOVE_BLOCKLIST':
       if (!req.targetItem) throw new Error('Target identifier is required');
-      await removeFromBlocklist(req.targetItem);
-      return `Removed ${req.targetItem} from blocklist`;
+      await removeFromBlocklist(req.targetItem, true);
+      return `Removed ${req.targetItem} and linked identifiers from blocklist`;
 
     case 'ADD_BLOCKLIST':
       if (!req.targetItem) throw new Error('Target identifier is required');
@@ -1664,19 +1881,223 @@ function RequestsAlertsSection({ onCountChange }) {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+//  TAB: Detection Accuracy & Performance Benchmarks
+// ══════════════════════════════════════════════════════════════════════════════
+function AccuracyBenchmarkSection() {
+  const [perf, setPerf]           = useState(null);
+  const [benchmark, setBenchmark] = useState(null);
+  const [loading, setLoading]     = useState(true);
+  const [running, setRunning]     = useState(false);
+
+  const loadPerf = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await getAdminPerformanceMetrics();
+      setPerf(data);
+    } catch {
+      toast.error('Failed to load performance telemetry');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { loadPerf(); }, [loadPerf]);
+
+  const handleRunBenchmark = async () => {
+    setRunning(true);
+    try {
+      const res = await runAdminDetectionBenchmark();
+      setBenchmark(res);
+      toast.success(`Live benchmark completed (${res?.exactMatches}/${res?.totalCases} matched)`);
+    } catch (err) {
+      toast.error(err?.response?.data?.error || 'Failed to execute live detection benchmark');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+      <Alert severity="info" sx={{ borderRadius: 2 }}>
+        Metrics below reflect <strong>live Micrometer / Redis measurements</strong> from processed payments and a <strong>real-time 10-case labeled evaluation</strong> run directly against your active Fraud Detection Engine.
+      </Alert>
+
+      {/* Live Pipeline Performance Telemetry */}
+      <Box>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1 }}>
+          <Typography variant="subtitle1" fontWeight={800}>
+            Live Kafka Fraud Pipeline Latency &amp; Throughput
+          </Typography>
+          <Button size="small" variant="outlined" startIcon={<RefreshIcon />} onClick={loadPerf} disabled={loading}>
+            Refresh Telemetry
+          </Button>
+        </Box>
+
+        {loading ? <LinearProgress /> : (
+          <>
+            <Grid container spacing={2} mb={2.5}>
+              <Grid item xs={6} sm={4} md={2}>
+                <StatCard icon={<SpeedIcon />} label="Avg Latency" value={`${perf?.avgLatencyMs ?? 0} ms`} sub={`from ${perf?.sampleCount ?? 0} samples`} color="primary" />
+              </Grid>
+              <Grid item xs={6} sm={4} md={2}>
+                <StatCard icon={<TrendingUpIcon />} label="Median (P50)" value={`${perf?.p50LatencyMs ?? 0} ms`} sub="50th percentile" color="info" />
+              </Grid>
+              <Grid item xs={6} sm={4} md={2}>
+                <StatCard icon={<WarningAmberIcon />} label="P95 Latency" value={`${perf?.p95LatencyMs ?? 0} ms`} sub={`Max: ${perf?.maxLatencyMs ?? 0} ms`} color="warning" />
+              </Grid>
+              <Grid item xs={6} sm={4} md={3}>
+                <StatCard icon={<CheckCircleIcon />} label="Micrometer SAFE" value={perf?.meterSafeCount ?? 0} sub="fraud.safe counter" color="success" />
+              </Grid>
+              <Grid item xs={6} sm={4} md={3}>
+                <StatCard icon={<BlockIcon />} label="Micrometer Flagged" value={perf?.meterFlaggedCount ?? 0} sub="fraud.blocked counter" color="error" />
+              </Grid>
+            </Grid>
+
+            {perf?.layerLatencies?.length > 0 && (
+              <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Detection Layer</TableCell>
+                      <TableCell align="right">Measured Count</TableCell>
+                      <TableCell align="right">Avg Processing Latency (ms)</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {perf.layerLatencies.map((row) => (
+                      <TableRow key={row.layer} hover>
+                        <TableCell sx={{ fontWeight: 700, fontFamily: 'monospace' }}>{row.layer}</TableCell>
+                        <TableCell align="right">{row.count}</TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700 }}>{row.avgMs} ms</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            )}
+          </>
+        )}
+      </Box>
+
+      <Divider />
+
+      {/* Live 10-Case Accuracy Evaluation Benchmark */}
+      <Box>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1.5 }}>
+          <Box>
+            <Typography variant="subtitle1" fontWeight={800}>
+              Live Labeled Detection Accuracy &amp; Confusion Matrix Benchmark
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              Runs 10 isolated synthetic labeled transactions (SAFE, REVIEW, Typosquatting, Phishing, NPCI Daily Cap, Location, Impossible Travel) through FraudDetectionService.
+            </Typography>
+          </Box>
+          <Button
+            variant="contained"
+            color="primary"
+            startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
+            disabled={running}
+            onClick={handleRunBenchmark}
+          >
+            {running ? 'Running Benchmark...' : 'Run 10-Scenario Live Benchmark'}
+          </Button>
+        </Box>
+
+        {benchmark && (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
+            <Grid container spacing={2}>
+              <Grid item xs={6} sm={4} md={2}>
+                <StatCard icon={<VerifiedUserIcon />} label="Verdict Accuracy" value={`${benchmark.exactAccuracyPct}%`} sub={`${benchmark.exactMatches}/${benchmark.totalCases} exact`} color="success" />
+              </Grid>
+              <Grid item xs={6} sm={4} md={2}>
+                <StatCard icon={<CheckCircleIcon />} label="Precision" value={`${benchmark.precisionPct}%`} sub="TP / (TP + FP)" color="primary" />
+              </Grid>
+              <Grid item xs={6} sm={4} md={2}>
+                <StatCard icon={<SecurityIcon />} label="Recall" value={`${benchmark.recallPct}%`} sub="TP / (TP + FN)" color="info" />
+              </Grid>
+              <Grid item xs={6} sm={4} md={2}>
+                <StatCard icon={<TrendingUpIcon />} label="F1-Score" value={`${benchmark.f1ScorePct}%`} sub="harmonic mean" color="success" />
+              </Grid>
+              <Grid item xs={6} sm={4} md={2}>
+                <StatCard icon={<SpeedIcon />} label="Benchmark Avg" value={`${benchmark.performance?.avgLatencyMs} ms`} sub={`P95: ${benchmark.performance?.p95LatencyMs} ms`} color="warning" />
+              </Grid>
+              <Grid item xs={6} sm={4} md={2}>
+                <StatCard icon={<HubIcon />} label="Throughput" value={`${benchmark.performance?.throughputTxPerSec} tx/s`} sub={`Total: ${benchmark.performance?.totalDurationMs} ms`} color="primary" />
+              </Grid>
+            </Grid>
+
+            <Paper elevation={0} sx={{ p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+              <Typography variant="subtitle2" fontWeight={800} mb={1}>
+                Risk-Flagging Confusion Matrix (Positive = FRAUD or REVIEW Flagged)
+              </Typography>
+              <Stack direction="row" spacing={1.5} flexWrap="wrap" useFlexGap>
+                <Chip color="success" label={`True Positive (TP): ${benchmark.confusionMatrix?.tp ?? 0}`} sx={{ fontWeight: 700 }} />
+                <Chip color="info" label={`True Negative (TN): ${benchmark.confusionMatrix?.tn ?? 0}`} sx={{ fontWeight: 700 }} />
+                <Chip color="warning" variant="outlined" label={`False Positive (FP): ${benchmark.confusionMatrix?.fp ?? 0}`} sx={{ fontWeight: 700 }} />
+                <Chip color="error" variant="outlined" label={`False Negative (FN): ${benchmark.confusionMatrix?.fn ?? 0}`} sx={{ fontWeight: 700 }} />
+              </Stack>
+            </Paper>
+
+            <TableContainer component={Paper} elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5 }}>
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Scenario</TableCell>
+                    <TableCell>Category</TableCell>
+                    <TableCell>Expected</TableCell>
+                    <TableCell>Actual</TableCell>
+                    <TableCell>Detection Layer</TableCell>
+                    <TableCell align="right">Latency</TableCell>
+                    <TableCell align="center">Result</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {(benchmark.cases || []).map((c, idx) => (
+                    <TableRow key={idx} hover>
+                      <TableCell>
+                        <Typography variant="body2" fontWeight={700}>{c.name}</Typography>
+                        <Typography variant="caption" color="text.secondary">{c.reason}</Typography>
+                      </TableCell>
+                      <TableCell>{c.category}</TableCell>
+                      <TableCell><StatusChip value={c.expected} /></TableCell>
+                      <TableCell><StatusChip value={c.actual} /></TableCell>
+                      <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.78rem' }}>{c.layer}</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700 }}>{c.latencyMs} ms</TableCell>
+                      <TableCell align="center">
+                        <Chip
+                          size="small"
+                          label={c.match ? 'PASS' : 'MISS'}
+                          color={c.match ? 'success' : 'error'}
+                          sx={{ fontWeight: 800 }}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </Box>
+        )}
+      </Box>
+    </Box>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 //  ROOT: AdminPanel
 // ══════════════════════════════════════════════════════════════════════════════
 const TABS = [
-  { key: 'overview',      label: 'Overview',            icon: <BarChartIcon sx={{ fontSize: 18 }} /> },
-  { key: 'requests',      label: 'Requests & Alerts',   icon: <NotificationsActiveIcon sx={{ fontSize: 18 }} /> },
-  { key: 'users',         label: 'Users',               icon: <PeopleIcon sx={{ fontSize: 18 }} /> },
-  { key: 'accounts',      label: 'Bank Accounts',       icon: <AccountBalanceIcon sx={{ fontSize: 18 }} /> },
-  { key: 'transactions',  label: 'Transactions',        icon: <ReceiptLongIcon sx={{ fontSize: 18 }} /> },
-  { key: 'fraud',         label: 'Fraud Events',        icon: <SecurityIcon sx={{ fontSize: 18 }} /> },
-  { key: 'review',        label: 'Review Queue',        icon: <WarningAmberIcon sx={{ fontSize: 18 }} /> },
-  { key: 'blocklist',     label: 'Blacklist',           icon: <BlockIcon sx={{ fontSize: 18 }} /> },
-  { key: 'rules',         label: 'Fraud Rules',         icon: <RuleIcon sx={{ fontSize: 18 }} /> },
-  { key: 'audit',         label: 'Audit Log',           icon: <HistoryIcon sx={{ fontSize: 18 }} /> },
+  { key: 'overview',      label: 'Overview',              icon: <BarChartIcon sx={{ fontSize: 18 }} /> },
+  { key: 'requests',      label: 'Requests & Alerts',     icon: <NotificationsActiveIcon sx={{ fontSize: 18 }} /> },
+  { key: 'benchmarks',    label: 'Accuracy & Benchmarks', icon: <SpeedIcon sx={{ fontSize: 18 }} /> },
+  { key: 'users',         label: 'Users',                 icon: <PeopleIcon sx={{ fontSize: 18 }} /> },
+  { key: 'accounts',      label: 'Bank Accounts',         icon: <AccountBalanceIcon sx={{ fontSize: 18 }} /> },
+  { key: 'transactions',  label: 'Transactions',          icon: <ReceiptLongIcon sx={{ fontSize: 18 }} /> },
+  { key: 'fraud',         label: 'Fraud Events',          icon: <SecurityIcon sx={{ fontSize: 18 }} /> },
+  { key: 'review',        label: 'Review Queue',          icon: <WarningAmberIcon sx={{ fontSize: 18 }} /> },
+  { key: 'blocklist',     label: 'Blacklist',             icon: <BlockIcon sx={{ fontSize: 18 }} /> },
+  { key: 'rules',         label: 'Fraud Rules',           icon: <RuleIcon sx={{ fontSize: 18 }} /> },
+  { key: 'audit',         label: 'Audit Log',             icon: <HistoryIcon sx={{ fontSize: 18 }} /> },
 ];
 
 export default function AdminPanel() {
@@ -1686,6 +2107,16 @@ export default function AdminPanel() {
   const initialIdx = Math.max(0, TABS.findIndex((t) => t.key === initialTabKey));
   const [tab, setTab] = useState(initialTabKey ? initialIdx : 0);
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
+  const [txSearchEmail, setTxSearchEmail] = useState('');
+
+  const handleInspectUserTx = (email) => {
+    setTxSearchEmail(email);
+    const txTabIdx = TABS.findIndex((t) => t.key === 'transactions');
+    if (txTabIdx >= 0) {
+      setTab(txTabIdx);
+      setSearchParams({ tab: 'transactions' }, { replace: true });
+    }
+  };
 
   useEffect(() => {
     const paramKey = searchParams.get('tab');
@@ -1814,14 +2245,15 @@ export default function AdminPanel() {
         <Box sx={{ p: { xs: 2, sm: 3 } }}>
           <TabPanel value={tab} index={0}><OverviewSection /></TabPanel>
           <TabPanel value={tab} index={1}><RequestsAlertsSection onCountChange={setPendingRequestCount} /></TabPanel>
-          <TabPanel value={tab} index={2}><UsersSection /></TabPanel>
-          <TabPanel value={tab} index={3}><BankAccountsSection /></TabPanel>
-          <TabPanel value={tab} index={4}><BankTransactionsSection /></TabPanel>
-          <TabPanel value={tab} index={5}><FraudEventsSection /></TabPanel>
-          <TabPanel value={tab} index={6}><ReviewQueueSection /></TabPanel>
-          <TabPanel value={tab} index={7}><BlocklistSection /></TabPanel>
-          <TabPanel value={tab} index={8}><RulesSection /></TabPanel>
-          <TabPanel value={tab} index={9}><AuditLogSection /></TabPanel>
+          <TabPanel value={tab} index={2}><AccuracyBenchmarkSection /></TabPanel>
+          <TabPanel value={tab} index={3}><UsersSection onInspectUserTx={handleInspectUserTx} /></TabPanel>
+          <TabPanel value={tab} index={4}><BankAccountsSection /></TabPanel>
+          <TabPanel value={tab} index={5}><BankTransactionsSection initialSearch={txSearchEmail} /></TabPanel>
+          <TabPanel value={tab} index={6}><FraudEventsSection initialSearch={txSearchEmail} /></TabPanel>
+          <TabPanel value={tab} index={7}><ReviewQueueSection /></TabPanel>
+          <TabPanel value={tab} index={8}><BlocklistSection /></TabPanel>
+          <TabPanel value={tab} index={9}><RulesSection /></TabPanel>
+          <TabPanel value={tab} index={10}><AuditLogSection /></TabPanel>
         </Box>
       </Paper>
     </Box>

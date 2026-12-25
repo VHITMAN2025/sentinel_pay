@@ -7,7 +7,7 @@
  * fraud rule adjustment, or general support.
  */
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   Box, Typography, Grid, Card, CardContent, TextField, Button,
   FormControl, InputLabel, Select, MenuItem, Chip, Alert,
@@ -17,6 +17,7 @@ import {
 import SupportAgentIcon from '@mui/icons-material/SupportAgent';
 import SendIcon         from '@mui/icons-material/Send';
 import RefreshIcon      from '@mui/icons-material/Refresh';
+import BlockIcon        from '@mui/icons-material/Block';
 import toast            from 'react-hot-toast';
 import { useAuth }      from '../context/AuthContext';
 import { getAccountByUpiId } from '../api/bankApi';
@@ -44,13 +45,13 @@ function StatusPill({ status }) {
 }
 
 export default function SupportRequests() {
-  const { user } = useAuth();
+  const { user, isBlocked, blockStatus, refreshBlockStatus } = useAuth();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
   const [form, setForm] = useState({
-    actionType: 'UNFREEZE_ACCOUNT',
+    actionType: isBlocked ? 'REMOVE_BLOCKLIST' : 'UNFREEZE_ACCOUNT',
     subject: '',
     reason: '',
     accountNumber: '',
@@ -62,8 +63,15 @@ export default function SupportRequests() {
     dailyAmountLimit: '100000',
     maxTransactionsPerDay: '15',
   });
+  const appliedBlockedDefaults = useRef(false);
 
-  const activeMeta = ACTION_META_MAP[form.actionType] || ADMIN_ACTION_CATALOG[0];
+  const availableActions = isBlocked
+    ? ADMIN_ACTION_CATALOG.filter((item) =>
+        ['REMOVE_BLOCKLIST', 'UNFREEZE_ACCOUNT', 'GENERAL_SUPPORT'].includes(item.type)
+      )
+    : ADMIN_ACTION_CATALOG;
+
+  const activeMeta = ACTION_META_MAP[form.actionType] || availableActions[0] || ADMIN_ACTION_CATALOG[0];
   const needsField = (fieldName) => activeMeta.fields.includes(fieldName);
 
   const loadMyRequests = useCallback(async () => {
@@ -80,7 +88,7 @@ export default function SupportRequests() {
 
   useEffect(() => {
     loadMyRequests();
-    if (user?.upiId) {
+    if (!isBlocked && user?.upiId) {
       getAccountByUpiId(user.upiId)
         .then((acc) => {
           if (acc?.accountNumber) {
@@ -89,7 +97,23 @@ export default function SupportRequests() {
         })
         .catch(() => {});
     }
-  }, [loadMyRequests, user?.upiId]);
+  }, [loadMyRequests, user?.upiId, isBlocked]);
+
+  useEffect(() => {
+    if (isBlocked) {
+      const shouldSetDefaultAction = !appliedBlockedDefaults.current;
+      appliedBlockedDefaults.current = true;
+      setForm((f) => ({
+        ...f,
+        actionType: shouldSetDefaultAction ? 'REMOVE_BLOCKLIST' : f.actionType,
+        targetType: 'USER_EMAIL',
+        targetItem: f.targetItem || blockStatus?.blockedItem || user?.email || '',
+        subject: f.subject || 'Request to review and unblock my SentinelPay account',
+      }));
+    } else {
+      appliedBlockedDefaults.current = false;
+    }
+  }, [isBlocked, blockStatus?.blockedItem, user?.email]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -165,13 +189,51 @@ export default function SupportRequests() {
         </Box>
         <Box>
           <Typography variant="h4" fontWeight={900} color="text.primary">
-            Request Admin Action
+            {isBlocked ? 'Account Restricted — Contact Admin' : 'Request Admin Action'}
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Submit structured requests to SentinelPay administrators (Karthik, Thoranika, Deepika) with instant alert &amp; Gmail notifications.
+            {isBlocked
+              ? 'Your account has been restricted by an administrator. Contact Admin below to request unblocking or review.'
+              : 'Submit structured requests to SentinelPay administrators (Karthik, Thoranika, Deepika) with instant alert & Gmail notifications.'}
           </Typography>
         </Box>
       </Box>
+
+      {isBlocked && (
+        <Alert
+          severity="error"
+          icon={<BlockIcon />}
+          sx={{ mb: 3, borderRadius: 2.5 }}
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              variant="outlined"
+              onClick={async () => {
+                await refreshBlockStatus();
+                await loadMyRequests();
+              }}
+            >
+              Check Account Status
+            </Button>
+          }
+        >
+          <Typography variant="subtitle2" fontWeight={800}>
+            Your SentinelPay Account Is Blocked by Administrator
+          </Typography>
+          <Typography variant="body2">
+            <strong>Reason:</strong> {blockStatus?.reason || 'Restricted by administrator'}
+          </Typography>
+          <Typography variant="caption" display="block">
+            Blocked identifier: {blockStatus?.blockedItem || user?.email}
+            {blockStatus?.linkedItem ? ` · Linked: ${blockStatus.linkedItem}` : ''}
+            {blockStatus?.blockedAt ? ` · Blocked at: ${fmtDate(blockStatus.blockedAt)}` : ''}
+          </Typography>
+          <Typography variant="caption" display="block" sx={{ mt: 0.5, fontWeight: 700 }}>
+            All website operations (UPI Payments, Balance, QR Scanner, Fraud Alerts, Analytics, Profile) are disabled until an administrator removes this restriction.
+          </Typography>
+        </Alert>
+      )}
 
       <Grid container spacing={3}>
         <Grid item xs={12} md={5}>
@@ -193,7 +255,7 @@ export default function SupportRequests() {
                     label="Action Category"
                     onChange={(e) => setForm((f) => ({ ...f, actionType: e.target.value }))}
                   >
-                    {ADMIN_ACTION_CATALOG.map((item) => (
+                    {availableActions.map((item) => (
                       <MenuItem key={item.type} value={item.type}>
                         [{item.category}] {item.label}
                       </MenuItem>

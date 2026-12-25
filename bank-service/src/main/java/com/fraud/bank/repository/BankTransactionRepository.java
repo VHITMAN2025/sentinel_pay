@@ -31,7 +31,9 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
      */
     boolean existsByTransactionIdAndType(String transactionId, TransactionType type);
 
-    List<BankTransaction> findTop100ByUserIdOrderByAppliedAtDesc(String userId);
+    List<BankTransaction> findTop500ByUserIdOrderByAppliedAtDesc(String userId);
 
-    List<BankTransaction> findTop200ByOrderByAppliedAtDesc();
+    List<BankTransaction> findTop500ByUserIdContainingIgnoreCaseOrderByAppliedAtDesc(String email);
+
+    List<BankTransaction> findTop500ByOrderByAppliedAtDesc();
 }

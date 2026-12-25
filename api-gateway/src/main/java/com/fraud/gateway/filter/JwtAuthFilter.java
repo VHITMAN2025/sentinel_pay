@@ -8,6 +8,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.core.Ordered;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -15,14 +16,18 @@ import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.stereotype.Component;
+import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -63,6 +68,17 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
 
     @Value("${admin.emails:karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com}")
     private String adminEmailsConfig = "karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com";
+
+    @Value("${FRAUD_SERVICE_URL:http://localhost:8082}")
+    private String fraudServiceUrl = "http://localhost:8082";
+
+    private final WebClient webClient = WebClient.builder().build();
+
+    private boolean isBlockedUserAllowedPath(String path) {
+        return "/api/fraud/account-status".equals(path)
+                || "/api/fraud/requests".equals(path)
+                || "/api/fraud/requests/my".equals(path);
+    }
 
     private boolean isAuthorizedAdmin(String email, String role) {
         if (email == null || !"ROLE_ADMIN".equals(role)) {
@@ -156,7 +172,25 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         // Strip untrusted client-supplied internal service header
         requestBuilder.headers(headers -> headers.remove("X-Internal-Service"));
 
-        return chain.filter(exchange.mutate().request(requestBuilder.build()).build());
+        ServerWebExchange forwardedExchange = exchange.mutate().request(requestBuilder.build()).build();
+
+        // 6. Enforce Admin Account Restriction — blocked non-admin users may ONLY
+        //    check their block status and contact Admin (/api/fraud/requests/**).
+        if (!isAuthorizedAdmin(email, role) && !isBlockedUserAllowedPath(path)) {
+            return checkAccountBlocked(email)
+                    .flatMap(blockStatus -> {
+                        if (Boolean.TRUE.equals(blockStatus.get("blocked"))) {
+                            String reason = String.valueOf(blockStatus.getOrDefault(
+                                    "reason", "Account restricted by administrator"));
+                            log.warn("[JWT-FILTER] ACCOUNT_BLOCKED — rejecting {} {} for email={} reason={}",
+                                    forwardedExchange.getRequest().getMethod(), path, email, reason);
+                            return rejectAccountBlocked(forwardedExchange, traceId, reason, path);
+                        }
+                        return chain.filter(forwardedExchange);
+                    });
+        }
+
+        return chain.filter(forwardedExchange);
     }
 
     @Override
@@ -247,6 +281,43 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
                 traceId,
                 LocalDateTime.now(),
                 message.replace("\"", "'"),
+                path);
+
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        return response.writeWith(Mono.just(response.bufferFactory().wrap(bytes)));
+    }
+
+    private Mono<Map<String, Object>> checkAccountBlocked(String email) {
+        String encodedEmail = URLEncoder.encode(email, StandardCharsets.UTF_8);
+        String url = fraudServiceUrl + "/api/fraud/account-status?email=" + encodedEmail;
+        return webClient.get()
+                .uri(url)
+                .retrieve()
+                .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
+                .timeout(Duration.ofMillis(1500))
+                .onErrorResume(err -> {
+                    log.warn("[JWT-FILTER] Block status check skipped for {}: {}", email, err.getMessage());
+                    return Mono.just(Map.of("blocked", false));
+                });
+    }
+
+    private Mono<Void> rejectAccountBlocked(ServerWebExchange exchange, String traceId,
+                                            String reason, String path) {
+        ServerHttpResponse response = exchange.getResponse();
+        response.setStatusCode(HttpStatus.FORBIDDEN);
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+
+        String safeReason = reason != null ? reason.replace("\"", "'") : "Restricted by administrator";
+        String msg = "Your account has been restricted by an administrator (" + safeReason
+                + "). Only Contact Admin is available.";
+        String body = String.format(
+                "{\"traceId\":\"%s\",\"timestamp\":\"%s\","
+                + "\"httpStatus\":403,\"error\":\"ACCOUNT_BLOCKED\",\"blocked\":true,"
+                + "\"reason\":\"%s\",\"message\":\"%s\",\"path\":\"%s\"}",
+                traceId,
+                LocalDateTime.now(),
+                safeReason,
+                msg,
                 path);
 
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);

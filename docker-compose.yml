@@ -227,7 +227,6 @@ services:
       MYSQL_PORT: ${MYSQL_PORT:-3306}
       MYSQL_USER: ${MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
-      ADMIN_EMAILS: ${ADMIN_EMAILS:-karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com}
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS}
       BANK_SERVICE_URL: ${BANK_SERVICE_URL}

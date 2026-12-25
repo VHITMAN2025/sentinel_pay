@@ -102,6 +102,7 @@ public class AdminBankController {
 
     @GetMapping("/transactions")
     public ResponseEntity<?> getAllBankTransactions(
+            @RequestParam(value = "email", required = false) String email,
             @RequestHeader(value = "X-User-Email", required = false) String userEmail,
             @RequestHeader(value = "X-User-Role", required = false) String userRole) {
 
@@ -109,7 +110,7 @@ public class AdminBankController {
             return forbiddenResponse();
         }
 
-        List<BankTransactionResponse> txs = bankService.getAllBankTransactions();
+        List<BankTransactionResponse> txs = bankService.getAllBankTransactions(email);
         return ResponseEntity.ok(txs);
     }
 

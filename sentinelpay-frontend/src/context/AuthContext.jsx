@@ -15,11 +15,13 @@ import React, {
   useCallback, useEffect, useRef,
 } from 'react';
 import DOMPurify                        from 'dompurify';
+import toast                            from 'react-hot-toast';
 import {
   login as apiLogin,
   register as apiRegister,
   googleLogin as apiGoogleLogin,
 } from '../api/authApi';
+import { getMyAccountBlockStatus }      from '../api/fraudApi';
 import { storeRefreshToken, clearRefreshToken }       from '../api/axiosConfig';
 
 const DEFAULT_ADMIN_EMAILS = ['karthik@gmail.com', 'thoranika@gmail.com', 'deepika@gmail.com'];
@@ -88,14 +90,66 @@ function sanitiseUser(raw) {
 // ── Context ───────────────────────────────────────────────────────────────────
 const AuthContext = createContext(null);
 
+const EMPTY_BLOCK_STATUS = {
+  blocked: false,
+  reason: '',
+  blockedAt: '',
+  blockedItem: '',
+  linkedItem: '',
+  message: '',
+};
+
 export function AuthProvider({ children }) {
   const [user,          setUser]          = useState(null);
   const [loading,       setLoading]       = useState(true);
   const [globalLoading, setGlobalLoading] = useState(false);
   const [globalError,   setGlobalError]   = useState(null);
+  const [blockStatus,   setBlockStatus]   = useState(EMPTY_BLOCK_STATUS);
 
   // Ref so the expired-token listener always calls the latest logout function
-  const logoutRef = useRef(null);
+  const logoutRef     = useRef(null);
+  const wasBlockedRef = useRef(false);
+
+  const checkAdminUser = (u) =>
+    u?.role === 'ADMIN' && ADMIN_EMAILS.includes((u?.email || '').toLowerCase());
+
+  const refreshBlockStatus = useCallback(async (targetUser) => {
+    const activeUser = targetUser || user;
+    if (!activeUser || checkAdminUser(activeUser)) {
+      wasBlockedRef.current = false;
+      setBlockStatus(EMPTY_BLOCK_STATUS);
+      return EMPTY_BLOCK_STATUS;
+    }
+
+    try {
+      const data = await getMyAccountBlockStatus(activeUser.upiId);
+      if (data?.blocked) {
+        const next = {
+          blocked: true,
+          reason: data.reason || 'Restricted by administrator',
+          blockedAt: data.blockedAt || '',
+          blockedItem: data.blockedItem || activeUser.email,
+          linkedItem: data.linkedItem || activeUser.upiId || '',
+          message: data.message || 'Your account has been restricted by an administrator.',
+        };
+        if (!wasBlockedRef.current) {
+          toast.error(`Account Restricted: ${next.reason}. Only Contact Admin is allowed.`, { duration: 6000 });
+        }
+        wasBlockedRef.current = true;
+        setBlockStatus(next);
+        return next;
+      }
+
+      if (wasBlockedRef.current) {
+        toast.success('Account restriction lifted by administrator. Full access restored!');
+      }
+      wasBlockedRef.current = false;
+      setBlockStatus(EMPTY_BLOCK_STATUS);
+      return EMPTY_BLOCK_STATUS;
+    } catch {
+      return null;
+    }
+  }, [user]);
 
   // ── Hydrate on mount ───────────────────────────────────────────────────────
   useEffect(() => {
@@ -205,10 +259,47 @@ export function AuthProvider({ children }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // ── Listen for account:blocked event fired by axiosConfig ─────────────────
+  useEffect(() => {
+    const handleAccountBlocked = (event) => {
+      const detail = event?.detail || {};
+      const reason = detail.reason || 'Restricted by administrator';
+      if (!wasBlockedRef.current) {
+        toast.error(`Account Restricted: ${reason}. Only Contact Admin is allowed.`, { duration: 6000 });
+      }
+      wasBlockedRef.current = true;
+      setBlockStatus((prev) => ({
+        ...prev,
+        blocked: true,
+        reason,
+        message: detail.message || prev.message || `Your account has been restricted (${reason}).`,
+      }));
+    };
+    window.addEventListener('sentinelpay:account:blocked', handleAccountBlocked);
+    return () => window.removeEventListener('sentinelpay:account:blocked', handleAccountBlocked);
+  }, []);
+
+  // ── Hydrate / Poll account block status while logged in ────────────────────
+  useEffect(() => {
+    if (!user || checkAdminUser(user)) {
+      wasBlockedRef.current = false;
+      setBlockStatus(EMPTY_BLOCK_STATUS);
+      return undefined;
+    }
+
+    refreshBlockStatus(user);
+    const interval = setInterval(() => {
+      refreshBlockStatus(user);
+    }, 15_000);
+    return () => clearInterval(interval);
+  }, [user, refreshBlockStatus]);
+
   // ── Logout ─────────────────────────────────────────────────────────────────
   const logout = useCallback(() => {
     clearStorage();
     clearRefreshToken();
+    wasBlockedRef.current = false;
+    setBlockStatus(EMPTY_BLOCK_STATUS);
     setUser(null);
     setGlobalError(null);
   }, []);
@@ -229,12 +320,13 @@ export function AuthProvider({ children }) {
 
   const isAuthenticated = !!user;
   const isAdmin         = user?.role === 'ADMIN' && ADMIN_EMAILS.includes((user?.email || '').toLowerCase());
+  const isBlocked       = Boolean(blockStatus?.blocked && !isAdmin);
 
   return (
     <AuthContext.Provider value={{
-      user, isAuthenticated, isAdmin, loading,
+      user, isAuthenticated, isAdmin, isBlocked, blockStatus, loading,
       globalLoading, globalError, clearGlobalError,
-      login, loginWithGoogle, registerUser, logout, updateUser,
+      login, loginWithGoogle, registerUser, logout, updateUser, refreshBlockStatus,
     }}>
       {children}
     </AuthContext.Provider>
@@ -245,4 +337,8 @@ export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used inside <AuthProvider>');
   return ctx;
+}
+
+export function useOptionalAuth() {
+  return useContext(AuthContext);
 }

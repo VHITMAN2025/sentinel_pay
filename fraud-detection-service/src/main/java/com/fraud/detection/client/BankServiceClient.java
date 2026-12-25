@@ -1,5 +1,7 @@
 package com.fraud.detection.client;
 
+import com.fraud.common.dto.FraudResult;
+import com.fraud.common.dto.TransactionEvent;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
@@ -68,6 +70,32 @@ public class BankServiceClient {
             return null;
         } catch (RestClientException e) {
             log.error("[BANK-CLIENT] Failed to resolve UPI '{}': {}", upiId, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Resolve user's UPI ID from their registered email without creating a synthetic account.
+     */
+    public String resolveUpiIdByEmail(String email) {
+        if (email == null || email.isBlank()) return null;
+        String url = bankServiceUrl + "/bank/account/by-email/" + email.trim().toLowerCase();
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.set(INTERNAL_SERVICE_HEADER, SERVICE_NAME);
+            @SuppressWarnings("unchecked")
+            ResponseEntity<Map> response = restTemplate.exchange(
+                    url,
+                    org.springframework.http.HttpMethod.GET,
+                    new HttpEntity<>(headers),
+                    Map.class
+            );
+            if (response.getBody() != null && response.getBody().containsKey("upiId")) {
+                return String.valueOf(response.getBody().get("upiId"));
+            }
+            return null;
+        } catch (RestClientException e) {
+            log.debug("[BANK-CLIENT] Could not resolve UPI ID for email '{}': {}", email, e.getMessage());
             return null;
         }
     }
@@ -162,6 +190,35 @@ public class BankServiceClient {
             log.error("[BANK-CLIENT] ✗✗ Refund FAILED — payerUserId={} amount={} refundTxId={} | {} "
                     + "— MANUAL RECONCILIATION REQUIRED",
                     payerUserId, amount, refundTxId, e.getMessage());
+            return false;
+        }
+    }
+
+    // ─── Fraud Transaction MySQL Persistence ─────────────────────────────────
+
+    public boolean recordFraudTransaction(TransactionEvent event, FraudResult result) {
+        if (event == null || result == null) return false;
+        String url = bankServiceUrl + "/bank/fraud-transactions";
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("transactionId", result.getTransactionId());
+        body.put("userId", event.getUserId() != null ? event.getUserId() : result.getUserId());
+        body.put("payeeUpiId", event.getPayeeUpiId());
+        body.put("amount", event.getAmount() != null ? event.getAmount() : BigDecimal.ZERO);
+        body.put("fraudStatus", result.getStatus() != null ? result.getStatus().name() : "FRAUD");
+        body.put("confidenceScore", result.getConfidenceScore());
+        body.put("detectionLayer", result.getDetectionLayer());
+        body.put("reason", result.getReason());
+        body.put("location", event.getLocation());
+        body.put("device", event.getDevice());
+        body.put("merchantCategory", event.getMerchantCategory());
+        body.put("detectedAt", result.getAnalyzedAt());
+        try {
+            restTemplate.postForEntity(url, buildInternalRequest(body), Map.class);
+            log.info("[BANK-CLIENT] ✓ Recorded FRAUD transaction in MySQL: txId={}", result.getTransactionId());
+            return true;
+        } catch (RestClientException e) {
+            log.warn("[BANK-CLIENT] Could not persist FRAUD transaction to MySQL txId={}: {}",
+                    result.getTransactionId(), e.getMessage());
             return false;
         }
     }

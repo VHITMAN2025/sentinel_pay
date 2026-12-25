@@ -144,4 +144,168 @@ describe('Google Login UI, User Support Requests, and Admin Alerts Execution', (
     });
     expect(resolvedPayload.executionResult).toMatch(/Unfroze bank account SP99887766/i);
   });
+
+  test('Admin can view live performance telemetry and run 10-scenario detection benchmark', async () => {
+    seedSession('karthik@gmail.com', 'ADMIN');
+
+    server.use(
+      rest.get(`${BASE}/api/admin/fraud/requests`, (req, res, ctx) =>
+        res(ctx.status(200), ctx.json({ requests: [], pendingCount: 0 }))
+      ),
+      rest.get(`${BASE}/api/admin/fraud/performance`, (req, res, ctx) =>
+        res(ctx.status(200), ctx.json({
+          sampleCount: 12,
+          avgLatencyMs: 28.5,
+          p50LatencyMs: 14,
+          p95LatencyMs: 110,
+          minLatencyMs: 3,
+          maxLatencyMs: 125,
+          meterSafeCount: 8,
+          meterFlaggedCount: 4,
+          layerLatencies: [{ layer: 'RULE_BASED', count: 6, avgMs: 6.5 }],
+        }))
+      ),
+      rest.post(`${BASE}/api/admin/fraud/benchmark`, (req, res, ctx) =>
+        res(ctx.status(200), ctx.json({
+          runId: 'abc123',
+          totalCases: 10,
+          exactMatches: 10,
+          exactAccuracyPct: 100,
+          precisionPct: 100,
+          recallPct: 100,
+          f1ScorePct: 100,
+          confusionMatrix: { tp: 7, fp: 0, tn: 3, fn: 0 },
+          performance: { totalDurationMs: 145, avgLatencyMs: 14.5, p95LatencyMs: 42, throughputTxPerSec: 68.9 },
+          cases: [
+            {
+              name: 'Brand Typosquatting (Paytm Lookalike)',
+              category: 'UPI Phishing Guard',
+              expected: 'FRAUD',
+              actual: 'FRAUD',
+              match: true,
+              layer: 'UPI_PHISHING_DETECTOR',
+              reason: 'Lookalike brand match',
+              latencyMs: 4,
+            },
+          ],
+        }))
+      )
+    );
+
+    render(
+      <MemoryRouter initialEntries={['/admin?tab=benchmarks']}>
+        <AuthProvider>
+          <AdminPanel />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('28.5 ms')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /run 10-scenario live benchmark/i }));
+
+    expect(await screen.findByText('True Positive (TP): 7')).toBeInTheDocument();
+    expect(screen.getByText('Brand Typosquatting (Paytm Lookalike)')).toBeInTheDocument();
+    expect(screen.getByText('68.9 tx/s')).toBeInTheDocument();
+  });
+
+  test('Admin can block a user by both Gmail and UPI ID from Users tab and search transactions by Gmail', async () => {
+    seedSession('karthik@gmail.com', 'ADMIN');
+    let blockPayload = null;
+    let lastEmailParam = null;
+
+    server.use(
+      rest.get(`${BASE}/api/admin/fraud/requests`, (req, res, ctx) =>
+        res(ctx.status(200), ctx.json({ requests: [], pendingCount: 0 }))
+      ),
+      rest.get(`${BASE}/api/admin/users`, (req, res, ctx) =>
+        res(ctx.status(200), ctx.json([
+          { id: 10, name: 'Alice', email: 'alice@gmail.com', upiId: 'alice@upi', role: 'ROLE_USER' },
+        ]))
+      ),
+      rest.get(`${BASE}/api/admin/fraud/blocklist`, (req, res, ctx) =>
+        res(ctx.status(200), ctx.json(blockPayload ? [
+          { item: 'alice@gmail.com', type: 'USER_EMAIL', linkedItem: 'alice@upi', reason: 'Blocked' },
+          { item: 'alice@upi', type: 'UPI_ID', linkedItem: 'alice@gmail.com', reason: 'Blocked' },
+        ] : []))
+      ),
+      rest.post(`${BASE}/api/admin/fraud/blocklist`, async (req, res, ctx) => {
+        blockPayload = await req.json();
+        return res(ctx.status(200), ctx.json({ message: 'User blocked across both Email/Gmail and UPI ID' }));
+      }),
+      rest.get(`${BASE}/api/admin/bank/transactions`, (req, res, ctx) => {
+        lastEmailParam = req.url.searchParams.get('email') || '';
+        return res(ctx.status(200), ctx.json([
+          { transactionId: 'TX-ALICE-1', userId: 'alice@gmail.com', type: 'DEBIT', amount: 500, balanceAfter: 9500, appliedAt: new Date().toISOString() },
+          { transactionId: 'TX-ALICE-2', userId: 'alice@gmail.com', type: 'CREDIT', amount: 1200, balanceAfter: 10700, appliedAt: new Date().toISOString() },
+        ]));
+      })
+    );
+
+    render(
+      <MemoryRouter initialEntries={['/admin?tab=users']}>
+        <AuthProvider>
+          <AdminPanel />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('alice@gmail.com')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /block user/i }));
+
+    await waitFor(() => {
+      expect(blockPayload).toBeTruthy();
+    });
+    expect(blockPayload.item).toBe('alice@gmail.com');
+    expect(blockPayload.linkedItem).toBe('alice@upi');
+    expect(await screen.findByText('BLOCKED (Gmail + UPI)')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /view txns/i }));
+
+    expect(await screen.findByText('TX-ALICE-1')).toBeInTheDocument();
+    expect(screen.getByText('TX-ALICE-2')).toBeInTheDocument();
+    expect(lastEmailParam).toBe('alice@gmail.com');
+  });
+
+  test('Admin can view persisted FRAUD-only records from MySQL fraud_transactions table', async () => {
+    seedSession('deepika@gmail.com', 'ADMIN');
+
+    server.use(
+      rest.get(`${BASE}/api/admin/fraud/requests`, (req, res, ctx) =>
+        res(ctx.status(200), ctx.json({ requests: [], pendingCount: 0 }))
+      ),
+      rest.get(`${BASE}/api/admin/fraud/transactions`, (req, res, ctx) =>
+        res(ctx.status(200), ctx.json([]))
+      ),
+      rest.get(`${BASE}/api/admin/bank/fraud-transactions`, (req, res, ctx) =>
+        res(ctx.status(200), ctx.json([
+          {
+            id: 1,
+            transactionId: 'TX-MYSQL-FRAUD-99',
+            userId: 'scammer@gmail.com',
+            payeeUpiId: 'paytm.verfiy@upi',
+            amount: 4500,
+            fraudStatus: 'FRAUD',
+            confidenceScore: 0.96,
+            detectionLayer: 'UPI_PHISHING_DETECTOR',
+            reason: 'Blocked typosquatting attempt stored in MySQL',
+            detectedAt: new Date().toISOString(),
+          },
+        ]))
+      )
+    );
+
+    render(
+      <MemoryRouter initialEntries={['/admin?tab=fraud']}>
+        <AuthProvider>
+          <AdminPanel />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+
+    const mysqlChip = await screen.findByText(/MySQL \(fraud_transactions\)/i);
+    await userEvent.click(mysqlChip);
+
+    expect(await screen.findByText('TX-MYSQL-FRAUD-99')).toBeInTheDocument();
+    expect(screen.getByText('Blocked typosquatting attempt stored in MySQL')).toBeInTheDocument();
+  });
 });

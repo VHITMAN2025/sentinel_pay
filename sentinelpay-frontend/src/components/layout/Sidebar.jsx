@@ -25,28 +25,35 @@ import { useAuth }      from '../../context/AuthContext';
 import { useAppState }  from '../../context/AppStateContext';
 
 function DrawerContent({ onClose }) {
-  const { user, isAdmin, logout } = useAuth();
+  const { user, isAdmin, isBlocked, logout } = useAuth();
   const { unreadAlerts, clearAppState } = useAppState();
   const navigate  = useNavigate();
   const location  = useLocation();
 
-  const navItems = useMemo(() => [
-    { label: 'Dashboard',    path: '/dashboard',    icon: <DashboardIcon /> },
-    { label: 'Transactions', path: '/transactions', icon: <PaymentIcon /> },
-    {
-      label: 'Fraud Alerts',
-      path:  '/fraud-alerts',
-      icon:  (
-        <Badge badgeContent={unreadAlerts} color="error" max={9}>
-          <ShieldIcon />
-        </Badge>
-      ),
-    },
-    { label: 'Analytics',     path: '/analytics', icon: <BarChartIcon /> },
-    { label: 'Request Admin', path: '/support',   icon: <SupportAgentIcon /> },
-    { label: 'Profile',       path: '/profile',   icon: <PersonIcon /> },
-    ...(isAdmin ? [{ label: 'Admin Portal', path: '/admin', icon: <AdminPanelIcon />, adminOnly: true }] : []),
-  ], [unreadAlerts, isAdmin]);
+  const navItems = useMemo(() => {
+    if (isBlocked) {
+      return [
+        { label: 'Contact Admin', path: '/support', icon: <SupportAgentIcon />, restrictedOnly: true },
+      ];
+    }
+    return [
+      { label: 'Dashboard',    path: '/dashboard',    icon: <DashboardIcon /> },
+      { label: 'Transactions', path: '/transactions', icon: <PaymentIcon /> },
+      {
+        label: 'Fraud Alerts',
+        path:  '/fraud-alerts',
+        icon:  (
+          <Badge badgeContent={unreadAlerts} color="error" max={9}>
+            <ShieldIcon />
+          </Badge>
+        ),
+      },
+      { label: 'Analytics',     path: '/analytics', icon: <BarChartIcon /> },
+      { label: 'Request Admin', path: '/support',   icon: <SupportAgentIcon /> },
+      { label: 'Profile',       path: '/profile',   icon: <PersonIcon /> },
+      ...(isAdmin ? [{ label: 'Admin Portal', path: '/admin', icon: <AdminPanelIcon />, adminOnly: true }] : []),
+    ];
+  }, [unreadAlerts, isAdmin, isBlocked]);
 
   const initials = user?.name
     ? user.name.split(' ').map((w) => w[0]).join('').toUpperCase().slice(0, 2)
@@ -118,6 +125,14 @@ function DrawerContent({ onClose }) {
               sx={{ height: 18, fontSize: '0.625rem', fontWeight: 800, mt: 0.5 }}
             />
           )}
+          {isBlocked && (
+            <Chip
+              label="BLOCKED"
+              size="small"
+              color="error"
+              sx={{ height: 18, fontSize: '0.625rem', fontWeight: 800, mt: 0.5 }}
+            />
+          )}
         </Box>
         <Tooltip title="Sign out">
           <IconButton size="small" onClick={handleLogout} sx={{ color: 'text.secondary', '&:hover': { color: 'error.main' } }}>
@@ -130,7 +145,7 @@ function DrawerContent({ onClose }) {
 
       {/* Navigation List */}
       <List sx={{ px: 1.5, py: 1.5, flexGrow: 1 }}>
-        {navItems.map(({ label, path, icon, adminOnly }) => {
+        {navItems.map(({ label, path, icon, adminOnly, restrictedOnly }) => {
           const active = location.pathname === path;
           return (
             <ListItem key={path} disablePadding sx={{ mb: 0.75 }}>
@@ -148,12 +163,18 @@ function DrawerContent({ onClose }) {
                     '&:hover': { bgcolor: 'rgba(99, 102, 241, 0.15)' },
                   }),
                   '&.Mui-selected': {
-                    background: 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)',
+                    background: restrictedOnly
+                      ? 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)'
+                      : 'linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)',
                     color: '#ffffff',
-                    boxShadow: '0 2px 8px rgba(99, 102, 241, 0.35)',
+                    boxShadow: restrictedOnly
+                      ? '0 2px 8px rgba(239, 68, 68, 0.35)'
+                      : '0 2px 8px rgba(99, 102, 241, 0.35)',
                     '& .MuiListItemIcon-root': { color: '#ffffff' },
                     '&:hover': {
-                      background: 'linear-gradient(135deg, #818cf8 0%, #6366f1 100%)',
+                      background: restrictedOnly
+                        ? 'linear-gradient(135deg, #f87171 0%, #ef4444 100%)'
+                        : 'linear-gradient(135deg, #818cf8 0%, #6366f1 100%)',
                     },
                   },
                 }}
@@ -161,7 +182,7 @@ function DrawerContent({ onClose }) {
                 <ListItemIcon
                   sx={{
                     minWidth: 38,
-                    color: active ? '#ffffff' : adminOnly ? 'primary.main' : 'text.secondary',
+                    color: active ? '#ffffff' : adminOnly ? 'primary.main' : restrictedOnly ? 'error.main' : 'text.secondary',
                   }}
                 >
                   {icon}
@@ -169,9 +190,9 @@ function DrawerContent({ onClose }) {
                 <ListItemText
                   primary={label}
                   primaryTypographyProps={{
-                    fontWeight: active ? 700 : adminOnly ? 700 : 500,
+                    fontWeight: active ? 700 : (adminOnly || restrictedOnly) ? 700 : 500,
                     fontSize: '0.875rem',
-                    color: active ? '#ffffff' : adminOnly ? 'primary.main' : 'text.primary',
+                    color: active ? '#ffffff' : adminOnly ? 'primary.main' : restrictedOnly ? 'error.main' : 'text.primary',
                   }}
                 />
                 {adminOnly && (
@@ -183,6 +204,19 @@ function DrawerContent({ onClose }) {
                       fontSize: '0.625rem',
                       fontWeight: 800,
                       bgcolor: active ? 'rgba(255,255,255,0.25)' : 'primary.main',
+                      color: '#ffffff',
+                    }}
+                  />
+                )}
+                {restrictedOnly && (
+                  <Chip
+                    label="ONLY"
+                    size="small"
+                    sx={{
+                      height: 18,
+                      fontSize: '0.625rem',
+                      fontWeight: 800,
+                      bgcolor: active ? 'rgba(255,255,255,0.25)' : 'error.main',
                       color: '#ffffff',
                     }}
                   />

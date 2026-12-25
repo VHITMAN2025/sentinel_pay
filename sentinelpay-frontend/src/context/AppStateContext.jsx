@@ -1,102 +1,165 @@
 /**
  * AppStateContext.jsx — Global application state (non-auth)
  *
- * Stores data that survives navigation between pages:
- *   - Session transaction history (persists across Dashboard ↔ Transactions navigation)
- *   - Aggregated fraud stats (safe / blocked / review counts)
- *   - Live alert queue (simulated real-time fraud alerts)
- *   - Unread alert count (shown in Sidebar badge)
- *
- * Separating this from AuthContext keeps concerns clean:
- *   Auth = identity. AppState = session business data.
+ * Hydrates the logged-in user's persisted fraud analysis history from
+ * GET /api/fraud/my-results on login/mount and keeps stats, alerts, and
+ * charts synchronized dynamically in real time.
  */
 
 import React, {
   createContext, useContext, useState,
-  useCallback, useReducer,
+  useCallback, useEffect, useMemo,
 } from 'react';
 import { normalizeTxRecord } from '../utils/formatters';
+import { getMyFraudResults } from '../api/fraudApi';
+import { useOptionalAuth } from './AuthContext';
 
-// ── Fraud stats reducer ───────────────────────────────────────────────────────
-const statsInitial = { safe: 0, blocked: 0, review: 0, total: 0 };
-
-function statsReducer(state, action) {
-  switch (action.type) {
-    case 'INCREMENT_SAFE':
-      return { ...state, safe:    state.safe    + 1, total: state.total + 1 };
-    case 'INCREMENT_BLOCKED':
-      return { ...state, blocked: state.blocked + 1, total: state.total + 1 };
-    case 'INCREMENT_REVIEW':
-      return { ...state, review:  state.review  + 1, total: state.total + 1 };
-    case 'RESET':
-      return statsInitial;
-    default:
-      return state;
-  }
-}
-
-// ── Context ───────────────────────────────────────────────────────────────────
 const AppStateContext = createContext(null);
 
-const MAX_HISTORY   = 50;  // keep last 50 transactions in session
-const MAX_ALERTS    = 20;  // keep last 20 alert events
+const MAX_HISTORY = 100;
+const MAX_ALERTS  = 30;
+
+function deriveStats(list) {
+  let safe = 0;
+  let blocked = 0;
+  let review = 0;
+  list.forEach((t) => {
+    const fs = t?.fraudStatus;
+    if (fs === 'SAFE') safe += 1;
+    else if (fs === 'FRAUD') blocked += 1;
+    else if (fs === 'REVIEW') review += 1;
+  });
+  return { safe, blocked, review, total: list.length };
+}
+
+function mergeTxRecords(existing, incoming) {
+  const byId = new Map();
+  incoming.forEach((item) => {
+    if (item?.transactionId) byId.set(item.transactionId, item);
+  });
+  existing.forEach((item) => {
+    if (!item?.transactionId) return;
+    const backendItem = byId.get(item.transactionId);
+    if (backendItem) {
+      byId.set(item.transactionId, {
+        ...item,
+        ...backendItem,
+        amount: backendItem.amount || item.amount || 0,
+        payeeUpiId: backendItem.payeeUpiId || item.payeeUpiId || null,
+        submittedAt: item.submittedAt || backendItem.submittedAt,
+        timestamp: item.timestamp || backendItem.timestamp,
+      });
+    } else {
+      byId.set(item.transactionId, item);
+    }
+  });
+  return Array.from(byId.values())
+    .sort((a, b) => new Date(b.timestamp || b.analyzedAt || 0) - new Date(a.timestamp || a.analyzedAt || 0))
+    .slice(0, MAX_HISTORY);
+}
 
 export function AppStateProvider({ children }) {
-  const [txHistory,    setTxHistory]    = useState([]);  // TransactionRecord[]
-  const [alerts,       setAlerts]       = useState([]);  // AlertEvent[]
-  const [unreadAlerts, setUnreadAlerts] = useState(0);
-  const [stats,        dispatchStats]   = useReducer(statsReducer, statsInitial);
-  const [balanceRefreshKey, setBalanceRefreshKey] = useState(0);
+  const auth = useOptionalAuth();
+  const userEmail = auth?.user?.email || null;
 
-  // ── Add completed transaction to history ────────────────────────────────────
+  const [txHistory,    setTxHistory]    = useState([]);
+  const [alerts,       setAlerts]       = useState([]);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
+  const [balanceRefreshKey, setBalanceRefreshKey] = useState(0);
+  const [historyLoading, setHistoryLoading]       = useState(false);
+
+  const stats = useMemo(() => deriveStats(txHistory), [txHistory]);
+
+  const syncHistory = useCallback(async () => {
+    if (!userEmail) return [];
+    setHistoryLoading(true);
+    try {
+      const results = await getMyFraudResults();
+      const normalized = Array.isArray(results)
+        ? results.map((r) => normalizeTxRecord(r, r)).filter((r) => r.transactionId)
+        : [];
+      setTxHistory((prev) => mergeTxRecords(prev, normalized));
+      setAlerts((prev) => {
+        const next = [...prev];
+        normalized.forEach((item) => {
+          if ((item.fraudStatus === 'FRAUD' || item.fraudStatus === 'REVIEW')
+              && !next.some((a) => a.transactionId === item.transactionId)) {
+            next.push({
+              id: item.transactionId,
+              transactionId: item.transactionId,
+              fraudStatus: item.fraudStatus,
+              amount: item.amount,
+              payeeUpiId: item.payeeUpiId,
+              reason: item.reason || (item.fraudStatus === 'FRAUD' ? 'Fraud detected' : 'Flagged for review'),
+              detectionLayer: item.detectionLayer || 'RULE_BASED',
+              confidenceScore: item.confidenceScore ?? null,
+              timestamp: item.timestamp || item.analyzedAt || new Date().toISOString(),
+              read: true,
+            });
+          }
+        });
+        return next
+          .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))
+          .slice(0, MAX_ALERTS);
+      });
+      return normalized;
+    } catch {
+      return [];
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [userEmail]);
+
+  useEffect(() => {
+    if (userEmail) {
+      syncHistory();
+    } else {
+      setTxHistory([]);
+      setAlerts([]);
+      setUnreadAlerts(0);
+    }
+  }, [userEmail, syncHistory]);
+
   const recordTransaction = useCallback((txRecord) => {
-    // ── Defensive normalization ────────────────────────────────────────────
-    // Callers should already pass a normalized record (from normalizeTxRecord),
-    // but we enforce correctness here as the final safety net.
-    //
-    // We pass txRecord as BOTH arguments so the merge function can extract:
-    //   - `status` (FraudResult field) from the `fraudResult` argument slot
-    //   - `fraudStatus` (TransactionStatusResponse field) from the `txStatus` slot
-    // Either path resolves correctly regardless of which DTO shape was passed.
     const normalized = normalizeTxRecord(txRecord, txRecord);
 
-    // Deduplicate — SSE and Dashboard submit can both call recordTransaction
-    // for the same transactionId; keep only the first entry.
     setTxHistory((prev) => {
-      if (prev.some((t) => t.transactionId === normalized.transactionId)) return prev;
+      const idx = prev.findIndex((t) => t.transactionId === normalized.transactionId);
+      if (idx >= 0) {
+        const updated = [...prev];
+        updated[idx] = {
+          ...prev[idx],
+          ...normalized,
+          amount: normalized.amount || prev[idx].amount || 0,
+          payeeUpiId: normalized.payeeUpiId || prev[idx].payeeUpiId || null,
+          timestamp: prev[idx].timestamp || normalized.timestamp,
+        };
+        return updated;
+      }
       return [normalized, ...prev].slice(0, MAX_HISTORY);
     });
 
-    // Update aggregated stats for Analytics
-    if      (normalized.fraudStatus === 'SAFE')   dispatchStats({ type: 'INCREMENT_SAFE' });
-    else if (normalized.fraudStatus === 'FRAUD')  dispatchStats({ type: 'INCREMENT_BLOCKED' });
-    else if (normalized.fraudStatus === 'REVIEW') dispatchStats({ type: 'INCREMENT_REVIEW' });
-
-    // Auto-generate an alert for non-SAFE verdicts.
-    // Also deduplicated — if SSE already pushed this alert, skip it here.
     if (normalized.fraudStatus === 'FRAUD' || normalized.fraudStatus === 'REVIEW') {
       const alert = {
-        id:             crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(),
-        transactionId:  normalized.transactionId,
-        fraudStatus:    normalized.fraudStatus,
-        amount:         normalized.amount,
-        payeeUpiId:     normalized.payeeUpiId,
-        reason:         normalized.reason || (normalized.fraudStatus === 'FRAUD' ? 'Fraud detected' : 'Flagged for review'),
-        detectionLayer: normalized.detectionLayer || 'RULE_BASED',
+        id:              crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(),
+        transactionId:   normalized.transactionId,
+        fraudStatus:     normalized.fraudStatus,
+        amount:          normalized.amount,
+        payeeUpiId:      normalized.payeeUpiId,
+        reason:          normalized.reason || (normalized.fraudStatus === 'FRAUD' ? 'Fraud detected' : 'Flagged for review'),
+        detectionLayer:  normalized.detectionLayer || 'RULE_BASED',
         confidenceScore: normalized.confidenceScore ?? null,
-        timestamp:      new Date().toISOString(),
-        read:           false,
+        timestamp:       normalized.timestamp || new Date().toISOString(),
+        read:            false,
       };
       setAlerts((prev) => {
-        // Deduplicate with SSE-pushed alerts
         if (prev.some((a) => a.transactionId === normalized.transactionId)) return prev;
+        setUnreadAlerts((n) => n + 1);
         return [alert, ...prev].slice(0, MAX_ALERTS);
       });
-      setUnreadAlerts((n) => n + 1);
     }
   }, []);
 
-  // ── Mark all alerts as read ─────────────────────────────────────────────────
   const markAlertsRead = useCallback(() => {
     setAlerts((prev) => prev.map((a) => ({ ...a, read: true })));
     setUnreadAlerts(0);
@@ -106,21 +169,14 @@ export function AppStateProvider({ children }) {
     setBalanceRefreshKey((key) => key + 1);
   }, []);
 
-  // ── Push a real alert from SSE or polling ────────────────────────────────────
-  /**
-   * Called by AlertsPanel when an SSE event or polling result delivers
-   * a real fraud/review alert from the backend.
-   */
   const pushAlert = useCallback((alert) => {
     setAlerts((prev) => {
-      // Deduplicate by transactionId to avoid double-pushing
       if (prev.some((a) => a.transactionId === alert.transactionId)) return prev;
+      setUnreadAlerts((n) => n + 1);
       return [alert, ...prev].slice(0, MAX_ALERTS);
     });
-    setUnreadAlerts((n) => n + 1);
   }, []);
 
-  // ── Push a simulated alert (for demo / when backend is offline) ─────────────
   const pushSimulatedAlert = useCallback((override = {}) => {
     const scenarios = [
       { fraudStatus: 'FRAUD',  reason: 'Amount exceeds ₹10,000 threshold', detectionLayer: 'RULE_BASED', confidenceScore: 0.92, amount: 15000 },
@@ -144,17 +200,15 @@ export function AppStateProvider({ children }) {
     return alert;
   }, []);
 
-  // ── Clear session data (e.g. on logout) ─────────────────────────────────────
   const clearAppState = useCallback(() => {
     setTxHistory([]);
     setAlerts([]);
     setUnreadAlerts(0);
-    dispatchStats({ type: 'RESET' });
   }, []);
 
   return (
     <AppStateContext.Provider value={{
-      txHistory, stats,
+      txHistory, stats, historyLoading, syncHistory,
       balanceRefreshKey,
       alerts, unreadAlerts,
       recordTransaction, markAlertsRead, refreshBalance,

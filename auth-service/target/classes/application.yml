@@ -13,6 +13,14 @@ jwt:
   secret: ${JWT_SECRET}
   expiration-ms: ${JWT_EXPIRATION_MS:86400000}
 
+# Google OAuth 2.0 (Sign in with Google)
+google:
+  client-id: ${GOOGLE_CLIENT_ID:}
+
+# Authorized Administrator Allowlist
+admin:
+  emails: ${ADMIN_EMAILS:karthik@gmail.com,thoranika@gmail.com,deepika@gmail.com}
+
 # Actuator
 management:
   endpoints:

@@ -37,13 +37,21 @@ export async function adjustBankAccountBalance(payload) {
   return data;
 }
 
-export async function getAdminBankTransactions() {
-  const { data } = await apiClient.get('/api/admin/bank/transactions');
+export async function getAdminBankTransactions(email = '') {
+  const params = email && email.trim() ? { email: email.trim() } : {};
+  const { data } = await apiClient.get('/api/admin/bank/transactions', { params });
   return data;
 }
 
-export async function getAdminFraudTransactions() {
-  const { data } = await apiClient.get('/api/admin/fraud/transactions');
+export async function getAdminFraudTransactions(email = '') {
+  const params = email && email.trim() ? { email: email.trim() } : {};
+  const { data } = await apiClient.get('/api/admin/fraud/transactions', { params });
+  return data;
+}
+
+export async function getAdminMysqlFraudTransactions(email = '') {
+  const params = email && email.trim() ? { email: email.trim() } : {};
+  const { data } = await apiClient.get('/api/admin/bank/fraud-transactions', { params });
   return data;
 }
 
@@ -77,8 +85,9 @@ export async function addToBlocklist(payload) {
   return data;
 }
 
-export async function removeFromBlocklist(item) {
-  const { data } = await apiClient.delete(`/api/admin/fraud/blocklist/${encodeURIComponent(item)}`);
+export async function removeFromBlocklist(item, removeLinked = false) {
+  const params = removeLinked ? { removeLinked: true } : {};
+  const { data } = await apiClient.delete(`/api/admin/fraud/blocklist/${encodeURIComponent(item)}`, { params });
   return data;
 }
 
@@ -104,5 +113,15 @@ export async function resolveAdminSupportRequest(requestId, payload = {}) {
 
 export async function rejectAdminSupportRequest(requestId, payload = {}) {
   const { data } = await apiClient.post(`/api/admin/fraud/requests/${encodeURIComponent(requestId)}/reject`, payload);
+  return data;
+}
+
+export async function getAdminPerformanceMetrics() {
+  const { data } = await apiClient.get('/api/admin/fraud/performance');
+  return data;
+}
+
+export async function runAdminDetectionBenchmark() {
+  const { data } = await apiClient.post('/api/admin/fraud/benchmark');
   return data;
 }

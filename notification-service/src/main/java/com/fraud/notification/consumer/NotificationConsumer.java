@@ -58,6 +58,8 @@ public class NotificationConsumer {
 
     private String resolveSubject(String status, String referenceId) {
         return switch (status) {
+            case "USER_BLOCKED" -> "[SentinelPay Security Notice] Your Account Has Been Restricted by Admin";
+            case "USER_UNBLOCKED" -> "[SentinelPay] Your Account Restriction Has Been Lifted";
             case "ADMIN_REQUEST" -> "[SentinelPay Admin Alert] New User Request (" + referenceId + ")";
             case "REQUEST_APPROVED" -> "[SentinelPay] Your Admin Request Was Approved (" + referenceId + ")";
             case "REQUEST_REJECTED" -> "[SentinelPay] Update on Your Admin Request (" + referenceId + ")";

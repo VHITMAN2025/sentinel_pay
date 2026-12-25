@@ -221,6 +221,16 @@ apiClient.interceptors.response.use(
       window.dispatchEvent(new CustomEvent('sentinelpay:auth:expired'));
     }
 
+    // 403 ACCOUNT_BLOCKED from API Gateway — immediately notify AuthContext to lock UI
+    if (
+      status === 403 &&
+      (error.response?.data?.error === 'ACCOUNT_BLOCKED' || error.response?.data?.blocked === true)
+    ) {
+      window.dispatchEvent(
+        new CustomEvent('sentinelpay:account:blocked', { detail: error.response.data })
+      );
+    }
+
     return Promise.reject(normaliseError(error));
   }
 );

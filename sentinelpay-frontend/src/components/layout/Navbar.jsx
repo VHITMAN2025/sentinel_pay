@@ -28,7 +28,7 @@ import { useTheme }      from '../../context/ThemeContext';
 import { getAdminSupportRequests } from '../../api/adminApi';
 
 export default function Navbar({ drawerWidth, onMenuClick }) {
-  const { user, isAdmin, logout, globalError, clearGlobalError } = useAuth();
+  const { user, isAdmin, isBlocked, blockStatus, logout, globalError, clearGlobalError } = useAuth();
   const { unreadAlerts, clearAppState }                           = useAppState();
   const { mode, toggleTheme }                                     = useTheme();
   const navigate                                                  = useNavigate();
@@ -134,6 +134,22 @@ export default function Navbar({ drawerWidth, onMenuClick }) {
                 fontWeight: 800,
                 fontSize: '0.7rem',
                 letterSpacing: '0.05em',
+              }}
+            />
+          )}
+
+          {/* Blocked user badge */}
+          {isBlocked && (
+            <Chip
+              label="BLOCKED — CONTACT ADMIN ONLY"
+              size="small"
+              color="error"
+              onClick={() => navigate('/support')}
+              sx={{
+                mr: 1.5,
+                fontWeight: 800,
+                fontSize: '0.7rem',
+                letterSpacing: '0.04em',
               }}
             />
           )}
@@ -254,17 +270,19 @@ export default function Navbar({ drawerWidth, onMenuClick }) {
           )}
 
           {/* Notification bell */}
-          <Tooltip title="Fraud Alerts">
-            <IconButton
-              sx={{ mr: 1, color: 'text.secondary', '&:hover': { color: 'text.primary' } }}
-              onClick={() => navigate('/fraud-alerts')}
-              aria-label="fraud alerts"
-            >
-              <Badge badgeContent={unreadAlerts} color="error" max={9}>
-                <NotificationsIcon />
-              </Badge>
-            </IconButton>
-          </Tooltip>
+          {!isBlocked && (
+            <Tooltip title="Fraud Alerts">
+              <IconButton
+                sx={{ mr: 1, color: 'text.secondary', '&:hover': { color: 'text.primary' } }}
+                onClick={() => navigate('/fraud-alerts')}
+                aria-label="fraud alerts"
+              >
+                <Badge badgeContent={unreadAlerts} color="error" max={9}>
+                  <NotificationsIcon />
+                </Badge>
+              </IconButton>
+            </Tooltip>
+          )}
 
           {/* Avatar dropdown */}
           <IconButton onClick={handleMenuOpen} size="small" sx={{ ml: 0.5 }}>
@@ -308,10 +326,12 @@ export default function Navbar({ drawerWidth, onMenuClick }) {
               )}
             </Box>
             <Divider />
-            <MenuItem onClick={handleProfile}>
-              <ListItemIcon><PersonIcon fontSize="small" /></ListItemIcon>
-              Profile
-            </MenuItem>
+            {!isBlocked && (
+              <MenuItem onClick={handleProfile}>
+                <ListItemIcon><PersonIcon fontSize="small" /></ListItemIcon>
+                Profile
+              </MenuItem>
+            )}
             {isAdmin && (
               <MenuItem onClick={handleAdmin}>
                 <ListItemIcon><AdminPanelIcon fontSize="small" color="primary" /></ListItemIcon>
@@ -325,6 +345,14 @@ export default function Navbar({ drawerWidth, onMenuClick }) {
             </MenuItem>
           </Menu>
         </Toolbar>
+
+        {/* Account Blocked Persistent Banner */}
+        {isBlocked && (
+          <Alert severity="error" sx={{ borderRadius: 0, py: 0.5 }}>
+            <strong>Account Restricted by Administrator:</strong>{' '}
+            {blockStatus?.reason || 'Suspicious activity detected.'} — All website operations are suspended. You can only contact an admin below.
+          </Alert>
+        )}
 
         {/* Global Error Banner */}
         {globalError && (

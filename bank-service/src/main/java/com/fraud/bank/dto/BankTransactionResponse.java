@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 public class BankTransactionResponse {
 
     String transactionId;
+    String userId;
     TransactionType type;
     BigDecimal amount;
     BigDecimal balanceAfter;

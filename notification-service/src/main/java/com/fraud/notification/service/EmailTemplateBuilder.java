@@ -32,7 +32,9 @@ public class EmailTemplateBuilder {
 
     public String buildEventEmail(NotificationEvent event) {
         String status = event.getStatus() != null ? event.getStatus() : "INFO";
-        if ("ADMIN_REQUEST".equals(status) || "REQUEST_APPROVED".equals(status) || "REQUEST_REJECTED".equals(status)) {
+        if ("ADMIN_REQUEST".equals(status) || "REQUEST_APPROVED".equals(status)
+                || "REQUEST_REJECTED".equals(status) || "USER_BLOCKED".equals(status)
+                || "USER_UNBLOCKED".equals(status)) {
             return buildRequestEmail(event, status);
         }
         String amount = event.getAmount() != null ? String.valueOf(event.getAmount()) : "0";
@@ -45,6 +47,8 @@ public class EmailTemplateBuilder {
     private String buildRequestEmail(NotificationEvent event, String status) {
         String color = statusColor(status);
         String heading = switch (status) {
+            case "USER_BLOCKED" -> "Your SentinelPay Account Has Been Restricted";
+            case "USER_UNBLOCKED" -> "Your SentinelPay Account Restriction Was Lifted";
             case "ADMIN_REQUEST" -> "New User Action Request Requires Review";
             case "REQUEST_APPROVED" -> "Your Admin Request Was Approved & Executed";
             case "REQUEST_REJECTED" -> "Update on Your SentinelPay Admin Request";
@@ -82,8 +86,8 @@ public class EmailTemplateBuilder {
     private String statusColor(String status) {
         if (status == null) return "#3498db";
         return switch (status) {
-            case "SUCCESS", "SAFE", "REQUEST_APPROVED" -> "#10b981";
-            case "FAILED", "FRAUD", "BLOCKED", "REQUEST_REJECTED" -> "#ef4444";
+            case "SUCCESS", "SAFE", "REQUEST_APPROVED", "USER_UNBLOCKED" -> "#10b981";
+            case "FAILED", "FRAUD", "BLOCKED", "REQUEST_REJECTED", "USER_BLOCKED" -> "#ef4444";
             case "REVIEW", "ADMIN_REQUEST" -> "#f59e0b";
             default -> "#3b82f6";
         };

@@ -154,6 +154,10 @@ const fraudHandlers = [
     );
   }),
 
+  rest.get(`${BASE}/api/fraud/my-results`, (req, res, ctx) => {
+    return res(ctx.status(200), ctx.json([]));
+  }),
+
   rest.post(`${BASE}/api/fraud/analyze`, (req, res, ctx) => {
     return res(ctx.status(200), ctx.json(FIXTURES.fraudResult.safe));
   }),
@@ -180,6 +184,48 @@ const fraudHandlers = [
 
   rest.get(`${BASE}/api/fraud/requests/my`, (req, res, ctx) => {
     return res(ctx.status(200), ctx.json([]));
+  }),
+
+  rest.get(`${BASE}/api/fraud/account-status`, (req, res, ctx) => {
+    return res(ctx.status(200), ctx.json({ blocked: false }));
+  }),
+
+  rest.post(`${BASE}/api/fraud/inspect-link`, async (req, res, ctx) => {
+    const body = await req.json();
+    const raw = (body?.payload || '').trim();
+    const lower = raw.toLowerCase();
+    if (lower.includes('.apk') || lower.includes('javascript:')) {
+      return res(
+        ctx.status(200),
+        ctx.json({
+          threatLevel: 'BLOCKED',
+          category: lower.includes('.apk') ? 'MALWARE_DOWNLOAD' : 'XSS_INJECTION',
+          safeToProceed: false,
+          inputType: lower.includes('.apk') ? 'EXTERNAL_URL' : 'SCRIPT_INJECTION',
+          payeeUpiId: null,
+          payeeName: null,
+          amount: null,
+          note: null,
+          findings: ['Detected high-risk malware or script payload'],
+          recommendation: 'Blocked: Never open or execute suspicious payment links.',
+        }),
+      );
+    }
+    return res(
+      ctx.status(200),
+      ctx.json({
+        threatLevel: 'SAFE',
+        category: 'VERIFIED_SAFE',
+        safeToProceed: true,
+        inputType: lower.startsWith('upi://') ? 'UPI_QR_URI' : 'UPI_ID',
+        payeeUpiId: lower.startsWith('upi://') ? 'sharma.groceries@okhdfcbank' : raw,
+        payeeName: 'Sharma Groceries',
+        amount: 250,
+        note: 'Verified Merchant QR',
+        findings: ['No malware links, phishing impersonation, or blocklist hits found.'],
+        recommendation: 'Safe to proceed into payment verification.',
+      }),
+    );
   }),
 ];
 

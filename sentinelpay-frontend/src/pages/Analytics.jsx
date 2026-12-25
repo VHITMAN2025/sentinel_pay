@@ -1,37 +1,32 @@
 /**
- * Analytics.jsx — Rich Analytics Dashboard (V3)
+ * Analytics.jsx — Live User Fraud Intelligence Analytics
  *
- * Provides management-level insights from session transaction data.
- * In production, wire the KPI and chart data to a real admin API.
+ * Syncs with the authenticated user's persisted fraud analysis history
+ * from GET /api/fraud/my-results and updates dynamically with new payments.
  *
  * Sections:
- *  1. KPI Summary Cards  — Total, Safe, Blocked, Review, Fraud Rate, Average Risk
- *  2. Transactions Over Time  — AreaChart (Recharts)
- *  3. Verdict Distribution    — PieChart donut
- *  4. Risk Score Distribution — BarChart histogram (10 buckets: 0–9%, 10–19% … 90–100%)
- *  5. Detection Layer Breakdown — horizontal BarChart
+ *  1. KPI Summary Cards        — Total, Safe, Blocked, Review, Fraud Rate, Avg Risk
+ *  2. Transactions Over Time   — AreaChart (5-min Live 60m OR Hourly 12h)
+ *  3. Verdict Distribution     — PieChart donut
+ *  4. Risk Score Distribution  — BarChart histogram (0–9% … 90–100%)
+ *  5. Detection Layer Breakdown — Horizontal BarChart (all detection layers)
  */
 
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Box, Typography, Grid, Card, CardContent, Chip, Divider, Alert,
+  Box, Typography, Grid, Card, CardContent, Chip, Alert,
+  Button, ToggleButton, ToggleButtonGroup,
 } from '@mui/material';
-import BarChartIcon       from '@mui/icons-material/BarChart';
-import TrendingUpIcon     from '@mui/icons-material/TrendingUp';
-import CheckCircleIcon    from '@mui/icons-material/CheckCircle';
-import BlockIcon          from '@mui/icons-material/Block';
-import WarningAmberIcon   from '@mui/icons-material/WarningAmber';
-import SpeedIcon          from '@mui/icons-material/Speed';
+import BarChartIcon from '@mui/icons-material/BarChart';
+import RefreshIcon  from '@mui/icons-material/Refresh';
 import {
   AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip as RTooltip,
   Legend, ResponsiveContainer,
 } from 'recharts';
 import { format, subHours } from 'date-fns';
-import StatsCard        from '../components/dashboard/StatsCard';
-import { useAppState }  from '../context/AppStateContext';
+import { useAppState } from '../context/AppStateContext';
 
-// ── Palette ───────────────────────────────────────────────────────────────────
 const COLORS = {
   safe:    '#4caf50',
   blocked: '#f44336',
@@ -40,7 +35,6 @@ const COLORS = {
   rule:    '#00acc1',
 };
 
-// ── KPI sub-card for single metric highlight ──────────────────────────────────
 function KpiCard({ label, value, color = 'primary', sub }) {
   return (
     <Card elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, height: '100%' }}>
@@ -59,7 +53,6 @@ function KpiCard({ label, value, color = 'primary', sub }) {
   );
 }
 
-// ── Custom tooltip (shared) ───────────────────────────────────────────────────
 function CustomTooltip({ active, payload, label }) {
   if (!active || !payload?.length) return null;
   return (
@@ -75,37 +68,78 @@ function CustomTooltip({ active, payload, label }) {
   );
 }
 
-// ── Chart helpers ─────────────────────────────────────────────────────────────
-// ── Timestamp resolution ──────────────────────────────────────────────────────
-// Records from Dashboard carry `timestamp` (set by recordTransaction normalizer).
-// Records that were pushed before the fix may only have `submittedAt`/`analyzedAt`.
 function resolveTxTimestamp(tx) {
   const raw = tx.timestamp || tx.submittedAt || tx.analyzedAt;
   if (!raw) return null;
-  const d = new Date(raw.replace(' ', 'T'));
-  return isNaN(d) ? null : d;
+  const d = new Date(String(raw).replace(' ', 'T'));
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
-function buildTimelineData(txHistory) {
-  const now   = new Date();
+function buildTimelineData(txHistory, windowMode) {
+  const now = new Date();
+
+  if (windowMode === '60m') {
+    const bucketMs = 5 * 60 * 1000;
+    const slotCount = 12;
+    const startMs = now.getTime() - (slotCount - 1) * bucketMs;
+    const slots = Array.from({ length: slotCount }, (_, i) => {
+      const slotDate = new Date(startMs + i * bucketMs);
+      return {
+        hour: format(slotDate, 'HH:mm'),
+        start: slotDate.getTime() - bucketMs / 2,
+        end: slotDate.getTime() + bucketMs / 2,
+        safe: 0,
+        blocked: 0,
+        review: 0,
+        total: 0,
+      };
+    });
+
+    txHistory.forEach((tx) => {
+      const d = resolveTxTimestamp(tx);
+      if (!d) return;
+      const tMs = d.getTime();
+      if (tMs < slots[0].start) return;
+      let idx = slots.findIndex((s) => tMs >= s.start && tMs < s.end);
+      if (idx === -1) idx = slots.length - 1;
+      const fs = tx.fraudStatus || tx.status;
+      slots[idx].total += 1;
+      if (fs === 'SAFE') slots[idx].safe += 1;
+      if (fs === 'FRAUD') slots[idx].blocked += 1;
+      if (fs === 'REVIEW') slots[idx].review += 1;
+    });
+    return slots;
+  }
+
   const slots = Array.from({ length: 13 }, (_, i) => {
     const h = subHours(now, 12 - i);
-    return { hour: format(h, 'HH:00'), safe: 0, blocked: 0, review: 0, total: 0 };
+    const start = new Date(h);
+    start.setMinutes(0, 0, 0);
+    return {
+      hour: format(start, 'HH:00'),
+      start: start.getTime(),
+      end: start.getTime() + 60 * 60 * 1000,
+      safe: 0,
+      blocked: 0,
+      review: 0,
+      total: 0,
+    };
   });
 
   txHistory.forEach((tx) => {
     const d = resolveTxTimestamp(tx);
     if (!d) return;
-    const label = format(d, 'HH:00');
-    const slot  = slots.find((s) => s.hour === label);
-    if (!slot) return;
-
-    // All txHistory entries are guaranteed to have `fraudStatus` (set by normalizeTxRecord).
-    const fs = tx.fraudStatus;
-    slot.total += 1;
-    if (fs === 'SAFE')   slot.safe    += 1;
-    if (fs === 'FRAUD')  slot.blocked += 1;
-    if (fs === 'REVIEW') slot.review  += 1;
+    const tMs = d.getTime();
+    let idx = slots.findIndex((s) => tMs >= s.start && tMs < s.end);
+    if (idx === -1) {
+      if (tMs >= slots[slots.length - 1].end) idx = slots.length - 1;
+      else return;
+    }
+    const fs = tx.fraudStatus || tx.status;
+    slots[idx].total += 1;
+    if (fs === 'SAFE') slots[idx].safe += 1;
+    if (fs === 'FRAUD') slots[idx].blocked += 1;
+    if (fs === 'REVIEW') slots[idx].review += 1;
   });
 
   return slots;
@@ -128,30 +162,46 @@ function buildRiskHistogram(txHistory) {
   txHistory.forEach((tx) => {
     const score = tx.confidenceScore;
     if (typeof score !== 'number' || !Number.isFinite(score)) return;
-    const idx   = Math.min(Math.floor(score * 10), 9);
+    const idx = Math.min(Math.max(Math.floor(score * 10), 0), 9);
     buckets[idx].count += 1;
   });
   return buckets;
 }
 
+const LAYER_META = [
+  { key: 'RULE_BASED',            name: 'Rule Engine',     fill: COLORS.rule },
+  { key: 'UPI_PHISHING_DETECTOR', name: 'Phishing Guard',  fill: '#e91e63' },
+  { key: 'MULE_SURGE_DETECTOR',   name: 'Mule Surge',      fill: '#d84315' },
+  { key: 'COLD_START_DETECTOR',   name: 'Cold-Start',      fill: '#fb8c00' },
+  { key: 'ADMIN_BLOCKLIST',       name: 'Blocklist',       fill: '#b71c1c' },
+  { key: 'REDIS_HISTORY',         name: 'Behaviour Hist.', fill: '#7c4dff' },
+  { key: 'AI',                    name: 'AI (Gemini)',     fill: COLORS.ai },
+  { key: 'AI_FALLBACK',           name: 'AI Fallback',     fill: '#546e7a' },
+  { key: 'LOCAL_FALLBACK',        name: 'Local Risk',      fill: '#00838f' },
+];
+
 function buildLayerData(txHistory) {
-  const counts = { RULE_BASED: 0, REDIS_HISTORY: 0, AI: 0, AI_FALLBACK: 0, LOCAL_FALLBACK: 0 };
+  const counts = {};
   txHistory.forEach((tx) => {
-    // After normalization, detectionLayer is always a top-level field.
     const layer = tx.detectionLayer;
-    if (layer && counts[layer] !== undefined) counts[layer] += 1;
+    if (layer) counts[layer] = (counts[layer] || 0) + 1;
   });
-  return [
-    { name: 'Rule-Based',    value: counts.RULE_BASED,    fill: COLORS.rule },
-    { name: 'History Check', value: counts.REDIS_HISTORY, fill: '#7c4dff' },
-    { name: 'AI Model',      value: counts.AI,             fill: COLORS.ai },
-    { name: 'AI Fallback',   value: counts.AI_FALLBACK,    fill: '#546e7a' },
-    { name: 'Local Risk',    value: counts.LOCAL_FALLBACK, fill: '#00838f' },
-  ].filter((d) => d.value > 0);
+
+  const knownKeys = new Set(LAYER_META.map((m) => m.key));
+  const rows = LAYER_META
+    .map((meta) => ({ name: meta.name, value: counts[meta.key] || 0, fill: meta.fill }))
+    .filter((d) => d.value > 0);
+
+  Object.entries(counts).forEach(([key, value]) => {
+    if (!knownKeys.has(key) && value > 0) {
+      rows.push({ name: key, value, fill: '#607d8b' });
+    }
+  });
+
+  return rows;
 }
 
-// ── Custom pie label ──────────────────────────────────────────────────────────
-function PieLabel({ cx, cy, midAngle, innerRadius, outerRadius, percent, name }) {
+function PieLabel({ cx, cy, midAngle, innerRadius, outerRadius, percent }) {
   if (percent < 0.05) return null;
   const RADIAN = Math.PI / 180;
   const radius = innerRadius + (outerRadius - innerRadius) * 0.5;
@@ -164,76 +214,113 @@ function PieLabel({ cx, cy, midAngle, innerRadius, outerRadius, percent, name })
   );
 }
 
-// ── Main page ─────────────────────────────────────────────────────────────────
 export default function Analytics() {
-  const { stats, txHistory } = useAppState();
+  const { stats, txHistory, syncHistory, historyLoading } = useAppState();
+  const [windowMode, setWindowMode] = useState('auto');
 
-  const fraudRate     = stats.total > 0 ? ((stats.blocked / stats.total) * 100).toFixed(1) : 0;
+  useEffect(() => {
+    if (syncHistory) syncHistory();
+  }, [syncHistory]);
+
+  const effectiveMode = useMemo(() => {
+    if (windowMode !== 'auto') return windowMode;
+    const now = Date.now();
+    const dates = txHistory.map(resolveTxTimestamp).filter(Boolean);
+    if (dates.length > 0 && dates.every((d) => (now - d.getTime()) <= 60 * 60 * 1000)) {
+      return '60m';
+    }
+    return '12h';
+  }, [windowMode, txHistory]);
+
+  const fraudRate = stats.total > 0 ? ((stats.blocked / stats.total) * 100).toFixed(1) : 0;
   const averageRisk = useMemo(() => {
-    // After normalization confidenceScore is always top-level (no fraudResult nesting).
     const scores = txHistory
       .map((tx) => tx.confidenceScore)
-      .filter((s) => s !== undefined && s !== null);
+      .filter((s) => typeof s === 'number' && Number.isFinite(s));
     if (!scores.length) return '—';
     return ((scores.reduce((a, b) => a + b, 0) / scores.length) * 100).toFixed(0) + '%';
   }, [txHistory]);
 
-  const timelineData = useMemo(() => buildTimelineData(txHistory), [txHistory]);
+  const timelineData = useMemo(() => buildTimelineData(txHistory, effectiveMode), [txHistory, effectiveMode]);
   const pieData      = useMemo(() => buildPieData(stats),          [stats]);
   const histogram    = useMemo(() => buildRiskHistogram(txHistory), [txHistory]);
   const layerData    = useMemo(() => buildLayerData(txHistory),     [txHistory]);
 
   return (
     <Box>
-      {/* Header */}
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 3 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 3, flexWrap: 'wrap' }}>
         <BarChartIcon color="primary" sx={{ fontSize: 32 }} />
         <Box>
           <Typography variant="h5" fontWeight={700} lineHeight={1}>Analytics</Typography>
-          <Typography variant="caption" color="text.secondary">Session-level fraud intelligence overview</Typography>
+          <Typography variant="caption" color="text.secondary">
+            Live fraud intelligence overview synced from your transaction history
+          </Typography>
         </Box>
-        <Chip label={`${stats.total} transactions`} size="small" sx={{ ml: 'auto' }} />
+        <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 1 }}>
+          <Chip label={`${stats.total} transactions`} size="small" color={stats.total > 0 ? 'primary' : 'default'} />
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<RefreshIcon />}
+            disabled={historyLoading}
+            onClick={() => syncHistory && syncHistory()}
+          >
+            {historyLoading ? 'Syncing...' : 'Sync History'}
+          </Button>
+        </Box>
       </Box>
 
       {stats.total === 0 && (
         <Alert severity="info" sx={{ mb: 3, borderRadius: 2 }}>
-          No transactions analysed yet this session. Submit a payment via the Dashboard to populate charts.
+          No transactions found in your recent history yet. Submit a payment via the Dashboard to populate all charts live.
         </Alert>
       )}
 
-      {/* KPI row */}
       <Grid container spacing={2} mb={3}>
         <Grid item xs={6} sm={4} md={2}>
-          <KpiCard label="Total"       value={stats.total}   color="primary" />
+          <KpiCard label="Total" value={stats.total} color="primary" />
         </Grid>
         <Grid item xs={6} sm={4} md={2}>
-          <KpiCard label="Safe"        value={stats.safe}    color="success" />
+          <KpiCard label="Safe" value={stats.safe} color="success" />
         </Grid>
         <Grid item xs={6} sm={4} md={2}>
-          <KpiCard label="Blocked"     value={stats.blocked} color="error"   />
+          <KpiCard label="Blocked" value={stats.blocked} color="error" />
         </Grid>
         <Grid item xs={6} sm={4} md={2}>
           <KpiCard label="Under Review" value={stats.review} color="warning" />
         </Grid>
         <Grid item xs={6} sm={4} md={2}>
-          <KpiCard label="Fraud Rate"  value={`${fraudRate}%`} color={Number(fraudRate) > 20 ? 'error' : 'success'} sub="of total analysed" />
+          <KpiCard label="Fraud Rate" value={`${fraudRate}%`} color={Number(fraudRate) > 20 ? 'error' : 'success'} sub="of total analysed" />
         </Grid>
         <Grid item xs={6} sm={4} md={2}>
           <KpiCard label="Avg Risk Estimate" value={averageRisk} color="info" sub="mean estimated fraud risk" />
         </Grid>
       </Grid>
 
-      {/* Timeline + Pie row */}
       <Grid container spacing={3} mb={3}>
-        {/* Transactions over time */}
         <Grid item xs={12} md={8}>
           <Card elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2, height: '100%' }}>
-            <Typography variant="subtitle1" fontWeight={700} mb={0.5}>Transactions Over Time</Typography>
-            <Typography variant="caption" color="text.secondary">Last 12 hours, bucketed by hour</Typography>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1, flexWrap: 'wrap', gap: 1 }}>
+              <Box>
+                <Typography variant="subtitle1" fontWeight={700}>Transactions Over Time</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {effectiveMode === '60m' ? 'Last 60 minutes (5-minute intervals)' : 'Last 12 hours, bucketed by hour'}
+                </Typography>
+              </Box>
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={effectiveMode}
+                onChange={(_, val) => val && setWindowMode(val)}
+              >
+                <ToggleButton value="60m">Last 60m</ToggleButton>
+                <ToggleButton value="12h">Last 12h</ToggleButton>
+              </ToggleButtonGroup>
+            </Box>
             <ResponsiveContainer width="100%" height={240}>
               <AreaChart data={timelineData} margin={{ top: 16, right: 8, left: -20, bottom: 0 }}>
                 <defs>
-                  <linearGradient id="gradSafe"    x1="0" y1="0" x2="0" y2="1">
+                  <linearGradient id="gradSafe" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%"  stopColor={COLORS.safe}    stopOpacity={0.3} />
                     <stop offset="95%" stopColor={COLORS.safe}    stopOpacity={0}   />
                   </linearGradient>
@@ -241,7 +328,7 @@ export default function Analytics() {
                     <stop offset="5%"  stopColor={COLORS.blocked} stopOpacity={0.3} />
                     <stop offset="95%" stopColor={COLORS.blocked} stopOpacity={0}   />
                   </linearGradient>
-                  <linearGradient id="gradReview"  x1="0" y1="0" x2="0" y2="1">
+                  <linearGradient id="gradReview" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%"  stopColor={COLORS.review}  stopOpacity={0.3} />
                     <stop offset="95%" stopColor={COLORS.review}  stopOpacity={0}   />
                   </linearGradient>
@@ -259,11 +346,10 @@ export default function Analytics() {
           </Card>
         </Grid>
 
-        {/* Verdict distribution */}
         <Grid item xs={12} md={4}>
           <Card elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2, height: '100%' }}>
             <Typography variant="subtitle1" fontWeight={700} mb={0.5}>Verdict Distribution</Typography>
-            <Typography variant="caption" color="text.secondary">Session totals</Typography>
+            <Typography variant="caption" color="text.secondary">User history totals</Typography>
             {pieData.length === 0 ? (
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 200 }}>
                 <Typography variant="body2" color="text.disabled">No data yet</Typography>
@@ -294,9 +380,7 @@ export default function Analytics() {
         </Grid>
       </Grid>
 
-      {/* Risk histogram + layer breakdown */}
       <Grid container spacing={3}>
-        {/* Risk score histogram */}
         <Grid item xs={12} md={7}>
           <Card elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2 }}>
             <Typography variant="subtitle1" fontWeight={700} mb={0.5}>Risk Score Distribution</Typography>
@@ -317,21 +401,20 @@ export default function Analytics() {
           </Card>
         </Grid>
 
-        {/* Detection layer breakdown */}
         <Grid item xs={12} md={5}>
           <Card elevation={0} sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2 }}>
             <Typography variant="subtitle1" fontWeight={700} mb={0.5}>Detection Layer Breakdown</Typography>
-            <Typography variant="caption" color="text.secondary">Which layer flagged each transaction</Typography>
+            <Typography variant="caption" color="text.secondary">Which layer evaluated each transaction</Typography>
             {layerData.length === 0 ? (
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 180 }}>
-                <Typography variant="body2" color="text.disabled">No flagged transactions yet</Typography>
+                <Typography variant="body2" color="text.disabled">No analysed transactions yet</Typography>
               </Box>
             ) : (
               <ResponsiveContainer width="100%" height={200}>
                 <BarChart data={layerData} layout="vertical" margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" horizontal={false} />
                   <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} />
-                  <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} width={100} />
+                  <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} width={110} />
                   <RTooltip content={<CustomTooltip />} />
                   <Bar dataKey="value" name="Count" radius={[0, 4, 4, 0]}>
                     {layerData.map((d, i) => (

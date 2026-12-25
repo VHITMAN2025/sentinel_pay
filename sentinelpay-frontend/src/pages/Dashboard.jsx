@@ -41,6 +41,7 @@ import StatusBadge           from '../components/common/StatusBadge';
 import RiskGauge             from '../components/fraud/RiskGauge';
 import FraudExplanation      from '../components/fraud/FraudExplanation';
 import TransactionTimeline   from '../components/fraud/TransactionTimeline';
+import QrSecurityScanner     from '../components/fraud/QrSecurityScanner';
 
 import {
   sendUpiPayment,
@@ -197,8 +198,8 @@ export default function Dashboard() {
   }, []);
 
   // ── Payee lookup on blur ──────────────────────────────────────────────────
-  const handlePayeeLookup = useCallback(async () => {
-    const upi = payeeUpiId?.trim();
+  const handlePayeeLookup = useCallback(async (overrideUpi) => {
+    const upi = (typeof overrideUpi === 'string' ? overrideUpi : payeeUpiId)?.trim();
     if (!upi || !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9]+$/.test(upi)) return;
 
     lookupAbort.current?.abort();
@@ -215,6 +216,18 @@ export default function Dashboard() {
       setLookingUp(false);
     }
   }, [payeeUpiId]);
+
+  const handleApplySafeQr = useCallback((qrData) => {
+    if (!qrData?.payeeUpiId) return;
+    setDemoScenario('LIVE');
+    setPaymentError('');
+    setValue('payeeUpiId', qrData.payeeUpiId, { shouldValidate: true });
+    if (qrData.amount != null) {
+      setValue('amount', String(qrData.amount), { shouldValidate: true });
+    }
+    handlePayeeLookup(qrData.payeeUpiId);
+    toast.success(`Verified QR loaded for ${qrData.payeeName || qrData.payeeUpiId}`);
+  }, [setValue, handlePayeeLookup]);
 
   // ── Razorpay Checkout launcher ────────────────────────────────────────────
   const launchRazorpayCheckout = useCallback(async (txRecord) => {
@@ -554,6 +567,9 @@ export default function Dashboard() {
           <StatsCard icon={<PaymentIcon />}      title="Under Review"  value={stats.review}  color="warning" />
         </Grid>
       </Grid>
+
+      {/* ── Real-Time QR & Link Malware / Phishing Inspector ──────────────── */}
+      <QrSecurityScanner onApplySafeQr={handleApplySafeQr} />
 
       {/* ── UPI send + result ─────────────────────────────────────────────── */}
       <Grid container spacing={3} mb={3}>

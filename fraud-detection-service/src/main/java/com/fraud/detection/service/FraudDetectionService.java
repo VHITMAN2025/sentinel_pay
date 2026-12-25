@@ -3,6 +3,7 @@ package com.fraud.detection.service;
 import com.fraud.common.dto.FraudResult;
 import com.fraud.common.dto.FraudResult.FraudStatus;
 import com.fraud.common.dto.TransactionEvent;
+import com.fraud.detection.client.BankServiceClient;
 import com.fraud.detection.config.FraudRulesProperties;
 import com.fraud.detection.model.UserTransactionHistory;
 import org.slf4j.Logger;
@@ -78,6 +79,10 @@ public class FraudDetectionService {
     @Autowired
     private UpiPhishingDetector upiPhishingDetector;
 
+    /** Optional bank client for cross-checking paired Email <-> UPI ID blocklist status */
+    @Autowired(required = false)
+    private BankServiceClient bankServiceClient;
+
     // ══════════════════════════════════════════════════════════════════════
     //  PUBLIC API
     // ══════════════════════════════════════════════════════════════════════
@@ -104,19 +109,15 @@ public class FraudDetectionService {
                 event.getDevice());
 
         // ─── ADMIN BLOCKLIST CHECK ───────────────────────────────────────
-        if (redisService.isBlocklisted(event.getUserId())
-                || redisService.isBlocklisted(event.getPayerUserId())
-                || redisService.isBlocklisted(event.getPayeeUpiId())
-                || redisService.isBlocklisted(event.getLocation())
-                || redisService.isBlocklisted(event.getDevice())) {
+        if (isTransactionBlocklisted(event)) {
             log.warn("[FRAUD ENGINE] BLOCKLIST HIT — Transaction: {} rejected by admin policy",
                     event.getTransactionId());
             return buildResult(event,
                     FraudStatus.FRAUD,
-                    "Transaction blocked by Administrator Security Policy (Entity in Blocklist)",
+                    "Transaction blocked by Administrator Security Policy (User Gmail or UPI ID is blacklisted)",
                     1.0,
                     "ADMIN_BLOCKLIST",
-                    "This transaction was immediately rejected because the user, payee UPI, device, or location is blacklisted by the system administrator.");
+                    "This transaction was immediately rejected because the user Gmail, payee UPI ID, device, or location is blacklisted by the system administrator.");
         }
 
         // Fetch existing user history ONCE before any layer runs.
@@ -455,6 +456,32 @@ public class FraudDetectionService {
     // ══════════════════════════════════════════════════════════════════════
     //  Private Helpers
     // ══════════════════════════════════════════════════════════════════════
+
+    private boolean isTransactionBlocklisted(TransactionEvent event) {
+        if (redisService.isBlocklisted(event.getUserId())
+                || redisService.isBlocklisted(event.getPayerUserId())
+                || redisService.isBlocklisted(event.getPayeeUpiId())
+                || redisService.isBlocklisted(event.getLocation())
+                || redisService.isBlocklisted(event.getDevice())) {
+            return true;
+        }
+        if (bankServiceClient != null) {
+            if (event.getUserId() != null && !event.getUserId().isBlank()) {
+                String payerUpi = bankServiceClient.resolveUpiIdByEmail(event.getUserId());
+                if (redisService.isBlocklisted(payerUpi)) {
+                    return true;
+                }
+            }
+            if (event.getPayeeUpiId() != null && !event.getPayeeUpiId().isBlank()) {
+                String payeeEmail = bankServiceClient.resolveUserIdByUpiId(event.getPayeeUpiId());
+                if (payeeEmail != null && !payeeEmail.endsWith("@simulated-bank.in")
+                        && redisService.isBlocklisted(payeeEmail)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
     /**
      * Returns true if the two transactions are from meaningfully different locations.

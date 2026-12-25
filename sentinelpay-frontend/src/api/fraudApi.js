@@ -118,6 +118,14 @@ export const getUserFraudHistory = async (userId) => {
 };
 
 /**
+ * Fetch the authenticated user's persisted fraud analysis results (for live charts & analytics).
+ */
+export const getMyFraudResults = async () => {
+  const { data } = await apiClient.get('/api/fraud/my-results');
+  return data;
+};
+
+/**
  * Delete a fraud result from Redis (use before resubmitting a REVIEW verdict).
  * Returns 204 No Content on success.
  */
@@ -150,5 +158,26 @@ export const getPendingReviewTransactions = async () => {
  */
 export const analyzeDirectly = async (transactionEvent) => {
   const { data } = await apiClient.post('/api/fraud/analyze', transactionEvent);
+  return data;
+};
+
+/**
+ * Real-time Malware, Phishing Link & UPI QR Security Inspector.
+ * Evaluates raw QR strings, payment links, or UPI IDs before auto-fill.
+ * @param {string} payload
+ * @param {AbortSignal} [signal]
+ */
+export const inspectPaymentLink = async (payload, signal) => {
+  const { data } = await apiClient.post('/api/fraud/inspect-link', { payload }, { signal });
+  return data;
+};
+
+/**
+ * Check whether the current authenticated user is blocked by an administrator.
+ * @param {string} [upiId]
+ */
+export const getMyAccountBlockStatus = async (upiId) => {
+  const params = upiId ? { upiId } : undefined;
+  const { data } = await apiClient.get('/api/fraud/account-status', { params });
   return data;
 };

@@ -75,6 +75,7 @@ public class RedisService {
     private static final String TIMELINE_KEY_PREFIX = "tx:timeline:";
     private static final String PAYEE_STATS_PREFIX  = "payee:stats:";
     private static final String SUPPORT_REQ_PREFIX  = "admin:request:";
+    private static final String LATENCY_METRICS_KEY = "metrics:fraud:latencies";
 
     private static final long HISTORY_TTL_HOURS = 24;
 
@@ -636,25 +637,57 @@ public class RedisService {
     private static final String AUDIT_LOGS_KEY    = "admin:audit:logs";
 
     public void addToBlocklist(String item, String type, String reason) {
+        addToBlocklist(item, type, reason, null);
+    }
+
+    public void addToBlocklist(String item, String type, String reason, String linkedItem) {
+        if (item == null || item.isBlank()) return;
+        String display = item.trim();
+        String key = display.toLowerCase();
         try {
             Map<String, String> data = new LinkedHashMap<>();
-            data.put("item", item);
+            data.put("item", display);
             data.put("type", type);
             data.put("reason", reason);
+            if (linkedItem != null && !linkedItem.isBlank()) {
+                data.put("linkedItem", linkedItem.trim());
+            }
             data.put("addedAt", LocalDateTime.now().toString());
-            redisTemplate.opsForHash().put(BLOCKLIST_KEY, item, objectMapper.writeValueAsString(data));
-            recordAdminAudit("BLOCKLIST_ADD", item, "Added to blocklist: " + reason);
+            redisTemplate.opsForHash().put(BLOCKLIST_KEY, key, objectMapper.writeValueAsString(data));
+            recordAdminAudit("BLOCKLIST_ADD", display, "Added to blocklist (" + type + "): " + reason);
         } catch (Exception e) {
-            log.error("[REDIS][ADMIN] Failed to add {} to blocklist", item, e);
+            log.error("[REDIS][ADMIN] Failed to add {} to blocklist", display, e);
         }
     }
 
+    @SuppressWarnings("unchecked")
     public void removeFromBlocklist(String item) {
+        removeFromBlocklist(item, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    public void removeFromBlocklist(String item, boolean removeLinked) {
+        if (item == null || item.isBlank()) return;
+        String trimmed = item.trim();
+        String lower = trimmed.toLowerCase();
         try {
-            redisTemplate.opsForHash().delete(BLOCKLIST_KEY, item);
-            recordAdminAudit("BLOCKLIST_REMOVE", item, "Removed from blocklist");
+            String linked = null;
+            if (removeLinked) {
+                Object raw = redisTemplate.opsForHash().get(BLOCKLIST_KEY, lower);
+                if (raw == null) raw = redisTemplate.opsForHash().get(BLOCKLIST_KEY, trimmed);
+                if (raw != null) {
+                    Map<String, String> parsed = objectMapper.readValue(raw.toString(), Map.class);
+                    linked = parsed.get("linkedItem");
+                }
+            }
+            redisTemplate.opsForHash().delete(BLOCKLIST_KEY, lower, trimmed);
+            recordAdminAudit("BLOCKLIST_REMOVE", trimmed, "Removed from blocklist");
+            if (linked != null && !linked.isBlank()) {
+                redisTemplate.opsForHash().delete(BLOCKLIST_KEY, linked.trim().toLowerCase(), linked.trim());
+                recordAdminAudit("BLOCKLIST_REMOVE", linked.trim(), "Removed linked entity for " + trimmed);
+            }
         } catch (Exception e) {
-            log.error("[REDIS][ADMIN] Failed to remove {} from blocklist", item, e);
+            log.error("[REDIS][ADMIN] Failed to remove {} from blocklist", trimmed, e);
         }
     }
 
@@ -675,12 +708,22 @@ public class RedisService {
     }
 
     public boolean isBlocklisted(String item) {
-        if (item == null || item.isBlank()) return false;
+        return getBlocklistEntry(item) != null;
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, String> getBlocklistEntry(String item) {
+        if (item == null || item.isBlank()) return null;
+        String trimmed = item.trim();
+        String lower = trimmed.toLowerCase();
         try {
-            return Boolean.TRUE.equals(redisTemplate.opsForHash().hasKey(BLOCKLIST_KEY, item));
+            Object raw = redisTemplate.opsForHash().get(BLOCKLIST_KEY, lower);
+            if (raw == null) raw = redisTemplate.opsForHash().get(BLOCKLIST_KEY, trimmed);
+            if (raw == null) return null;
+            return objectMapper.readValue(raw.toString(), Map.class);
         } catch (Exception e) {
-            log.warn("[REDIS][ADMIN] Blocklist check error for {}: {}", item, e.getMessage());
-            return false;
+            log.warn("[REDIS][ADMIN] Blocklist lookup error for {}: {}", item, e.getMessage());
+            return null;
         }
     }
 
@@ -756,7 +799,7 @@ public class RedisService {
             Set<String> keys = redisTemplate.keys(RESULT_KEY_PREFIX + "*");
             if (keys != null) {
                 for (String key : keys) {
-                    if (results.size() >= 100) break;
+                    if (results.size() >= 500) break;
                     try {
                         Object val = redisTemplate.opsForValue().get(key);
                         if (val != null) {
@@ -769,6 +812,55 @@ public class RedisService {
             log.warn("[REDIS][ADMIN] Error querying recent fraud results: {}", e.getMessage());
         }
         return results;
+    }
+
+    public List<Map<String, Object>> getFraudResultsForAdmin(String emailFilter) {
+        String filter = (emailFilter != null && !emailFilter.isBlank()) ? emailFilter.trim().toLowerCase() : null;
+        Map<String, TransactionEvent> historyCache = new LinkedHashMap<>();
+
+        List<FraudResult> matched = getAllRecentFraudResults().stream()
+                .filter(r -> r != null && (filter == null
+                        || (r.getUserId() != null && r.getUserId().toLowerCase().contains(filter))
+                        || (r.getTransactionId() != null && r.getTransactionId().toLowerCase().contains(filter))))
+                .sorted(Comparator.comparing(FraudResult::getAnalyzedAt, Comparator.nullsLast(Comparator.reverseOrder())))
+                .toList();
+
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (FraudResult r : matched) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("transactionId", r.getTransactionId());
+            item.put("userId", r.getUserId());
+            item.put("status", r.getStatus() != null ? r.getStatus().name() : "SAFE");
+            item.put("confidenceScore", r.getConfidenceScore());
+            item.put("detectionLayer", r.getDetectionLayer());
+            item.put("reason", r.getReason());
+            item.put("reviewNotes", r.getReviewNotes());
+            item.put("analyzedAt", r.getAnalyzedAt());
+
+            TransactionEvent ev = null;
+            if (r.getTransactionId() != null) {
+                if (!historyCache.containsKey(r.getTransactionId()) && r.getUserId() != null) {
+                    UserTransactionHistory uh = getHistory(r.getUserId());
+                    if (uh != null && uh.getRecentTransactions() != null) {
+                        for (TransactionEvent t : uh.getRecentTransactions()) {
+                            if (t != null && t.getTransactionId() != null) {
+                                historyCache.putIfAbsent(t.getTransactionId(), t);
+                            }
+                        }
+                    }
+                }
+                ev = historyCache.get(r.getTransactionId());
+                if (ev == null) ev = getReviewTransaction(r.getTransactionId());
+            }
+            if (ev != null) {
+                item.put("amount", ev.getAmount());
+                item.put("payeeUpiId", ev.getPayeeUpiId());
+                item.put("location", ev.getLocation());
+                item.put("device", ev.getDevice());
+            }
+            rows.add(item);
+        }
+        return rows;
     }
 
     public List<PendingReviewTransactionResponse> getAllPendingReviewTransactions() {
@@ -922,5 +1014,118 @@ public class RedisService {
         return getAllSupportRequests().stream()
                 .filter(r -> r.getRequesterEmail() != null && r.getRequesterEmail().trim().toLowerCase().equals(normalized))
                 .toList();
+    }
+
+    public List<Map<String, Object>> getUserFraudAnalyticsResults(String userEmail) {
+        if (userEmail == null || userEmail.isBlank()) return Collections.emptyList();
+        String normalized = userEmail.trim().toLowerCase();
+
+        Map<String, TransactionEvent> eventMap = new LinkedHashMap<>();
+        UserTransactionHistory history = getHistory(normalized);
+        if (history == null && !normalized.equals(userEmail.trim())) {
+            history = getHistory(userEmail.trim());
+        }
+        if (history != null && history.getRecentTransactions() != null) {
+            for (TransactionEvent ev : history.getRecentTransactions()) {
+                if (ev != null && ev.getTransactionId() != null) {
+                    eventMap.put(ev.getTransactionId(), ev);
+                }
+            }
+        }
+
+        List<FraudResult> matched = getAllRecentFraudResults().stream()
+                .filter(r -> r != null && r.getUserId() != null && r.getUserId().trim().equalsIgnoreCase(normalized))
+                .sorted(Comparator.comparing(FraudResult::getAnalyzedAt, Comparator.nullsLast(Comparator.reverseOrder())))
+                .toList();
+
+        List<Map<String, Object>> enriched = new ArrayList<>();
+        for (FraudResult res : matched) {
+            String txId = res.getTransactionId();
+            TransactionEvent ev = eventMap.get(txId);
+            if (ev == null && txId != null) {
+                ev = getReviewTransaction(txId);
+            }
+            PaymentRecord paymentRecord = txId != null ? getPaymentRecord(txId) : null;
+            ReviewDecision reviewDecision = txId != null ? getReviewDecision(txId) : null;
+
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("transactionId", txId);
+            item.put("userId", res.getUserId());
+            item.put("status", res.getStatus() != null ? res.getStatus().name() : "SAFE");
+            item.put("fraudStatus", res.getStatus() != null ? res.getStatus().name() : "SAFE");
+            item.put("confidenceScore", res.getConfidenceScore());
+            item.put("detectionLayer", res.getDetectionLayer());
+            item.put("reason", res.getReason());
+            item.put("reviewNotes", res.getReviewNotes());
+            item.put("analyzedAt", res.getAnalyzedAt());
+            item.put("timestamp", ev != null && ev.getTimestamp() != null ? ev.getTimestamp() : res.getAnalyzedAt());
+            item.put("submittedAt", ev != null && ev.getTimestamp() != null ? ev.getTimestamp() : res.getAnalyzedAt());
+            if (ev != null) {
+                item.put("amount", ev.getAmount());
+                item.put("payeeUpiId", ev.getPayeeUpiId());
+                item.put("location", ev.getLocation());
+                item.put("device", ev.getDevice());
+                item.put("merchantCategory", ev.getMerchantCategory());
+                item.put("paymentMode", ev.getPaymentMode());
+            } else if (reviewDecision != null) {
+                item.put("amount", reviewDecision.getAmount());
+                item.put("payeeUpiId", reviewDecision.getPayeeUpiId());
+            }
+            if (paymentRecord != null) {
+                item.put("paymentStatus", paymentRecord.getPaymentStatus());
+                item.put("overallStatus", paymentRecord.getPaymentStatus() != null ? paymentRecord.getPaymentStatus().name() : null);
+            }
+            if (reviewDecision != null) {
+                item.put("reviewDecision", reviewDecision.getDecision() != null ? reviewDecision.getDecision().name() : null);
+            }
+            enriched.add(item);
+        }
+        return enriched;
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    //  NAMESPACE 7 — Live Detection Latency Samples & Benchmark Cleanup
+    // ══════════════════════════════════════════════════════════════════════
+
+    public void recordDetectionLatency(String txId, String status, String layer, long elapsedMs) {
+        try {
+            Map<String, Object> sample = new LinkedHashMap<>();
+            sample.put("transactionId", txId);
+            sample.put("status", status);
+            sample.put("layer", layer != null ? layer : "UNKNOWN");
+            sample.put("elapsedMs", elapsedMs);
+            sample.put("timestamp", LocalDateTime.now().toString());
+            redisTemplate.opsForList().leftPush(LATENCY_METRICS_KEY, objectMapper.writeValueAsString(sample));
+            redisTemplate.opsForList().trim(LATENCY_METRICS_KEY, 0, 99);
+        } catch (Exception e) {
+            log.warn("[REDIS][METRICS] Failed to record latency sample: {}", e.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> getDetectionLatencies() {
+        List<Map<String, Object>> samples = new ArrayList<>();
+        try {
+            List<Object> raw = redisTemplate.opsForList().range(LATENCY_METRICS_KEY, 0, 99);
+            if (raw != null) {
+                for (Object item : raw) {
+                    samples.add(objectMapper.readValue(item.toString(), Map.class));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[REDIS][METRICS] Failed to read latency samples: {}", e.getMessage());
+        }
+        return samples;
+    }
+
+    public void cleanupBenchmarkArtifacts(String userId, String payeeUpiId) {
+        try {
+            if (userId != null && userId.startsWith("bench-")) {
+                redisTemplate.delete(HISTORY_KEY_PREFIX + userId + HISTORY_KEY_SUFFIX);
+            }
+            if (payeeUpiId != null && payeeUpiId.contains("bench-")) {
+                redisTemplate.delete(PAYEE_STATS_PREFIX + payeeUpiId.toLowerCase().trim());
+            }
+        } catch (Exception ignored) {}
     }
 }

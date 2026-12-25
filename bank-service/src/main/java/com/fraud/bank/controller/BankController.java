@@ -255,6 +255,16 @@ public class BankController {
         return ResponseEntity.ok(response);
     }
 
+    @GetMapping("/account/by-email/{email}")
+    public ResponseEntity<AccountResponse> getByEmail(
+            @PathVariable String email,
+            HttpServletRequest httpRequest) {
+        requireInternalHeader(httpRequest, "fraud-detection-service");
+        log.info("[BANK-CTRL] Internal account lookup by email: {}", email);
+        AccountResponse response = bankService.findExistingByEmail(email);
+        return ResponseEntity.ok(response);
+    }
+
     // ─── Health ──────────────────────────────────────────────────────────────
 
     @GetMapping("/health")

@@ -245,8 +245,14 @@ public class SupportRequestController {
                 if (req.getTargetItem() == null || req.getTargetItem().isBlank()) {
                     throw new IllegalArgumentException("Target item is required to remove from blocklist");
                 }
-                redisService.removeFromBlocklist(req.getTargetItem());
-                return "Removed " + req.getTargetItem() + " from blocklist";
+                redisService.removeFromBlocklist(req.getTargetItem(), true);
+                if (req.getRequesterUpiId() != null && !req.getRequesterUpiId().isBlank()) {
+                    redisService.removeFromBlocklist(req.getRequesterUpiId(), true);
+                }
+                if (req.getRequesterEmail() != null && !req.getRequesterEmail().isBlank()) {
+                    redisService.removeFromBlocklist(req.getRequesterEmail(), true);
+                }
+                return "Removed " + req.getTargetItem() + " and linked identifiers from blocklist";
             }
             case UPDATE_FRAUD_RULES -> {
                 if (req.getRuleUpdates() == null || req.getRuleUpdates().isEmpty()) {

@@ -451,16 +451,20 @@ public class BankService {
 
     @Transactional(readOnly = true)
     public List<BankTransactionResponse> getTransactionHistory(String userId) {
-        return bankTransactionRepository.findTop100ByUserIdOrderByAppliedAtDesc(userId)
+        return bankTransactionRepository.findTop500ByUserIdOrderByAppliedAtDesc(userId)
                 .stream()
-                .map(transaction -> BankTransactionResponse.builder()
-                        .transactionId(transaction.getTransactionId())
-                        .type(transaction.getType())
-                        .amount(transaction.getAmount())
-                        .balanceAfter(transaction.getBalanceAfter())
-                        .appliedAt(transaction.getAppliedAt())
-                        .build())
+                .map(this::toBankTransactionResponse)
                 .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
+    public AccountResponse findExistingByEmail(String email) {
+        if (email == null || email.isBlank()) {
+            throw new AccountNotFoundException("Email is required");
+        }
+        BankAccount account = accountRepository.findByUserId(email.trim().toLowerCase())
+                .orElseThrow(() -> new AccountNotFoundException("No bank account found for email: " + email));
+        return toAccountResponse(account, null);
     }
 
     // ─── Lookup by UPI ID ─────────────────────────────────────────────────────
@@ -564,15 +568,28 @@ public class BankService {
 
     @Transactional(readOnly = true)
     public List<BankTransactionResponse> getAllBankTransactions() {
-        return bankTransactionRepository.findTop200ByOrderByAppliedAtDesc().stream()
-                .map(tx -> BankTransactionResponse.builder()
-                        .transactionId(tx.getTransactionId())
-                        .type(tx.getType())
-                        .amount(tx.getAmount())
-                        .balanceAfter(tx.getBalanceAfter())
-                        .appliedAt(tx.getAppliedAt())
-                        .build())
+        return getAllBankTransactions(null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<BankTransactionResponse> getAllBankTransactions(String email) {
+        List<BankTransaction> list = (email != null && !email.isBlank())
+                ? bankTransactionRepository.findTop500ByUserIdContainingIgnoreCaseOrderByAppliedAtDesc(email.trim())
+                : bankTransactionRepository.findTop500ByOrderByAppliedAtDesc();
+        return list.stream()
+                .map(this::toBankTransactionResponse)
                 .collect(Collectors.toList());
+    }
+
+    private BankTransactionResponse toBankTransactionResponse(BankTransaction tx) {
+        return BankTransactionResponse.builder()
+                .transactionId(tx.getTransactionId())
+                .userId(tx.getUserId())
+                .type(tx.getType())
+                .amount(tx.getAmount())
+                .balanceAfter(tx.getBalanceAfter())
+                .appliedAt(tx.getAppliedAt())
+                .build();
     }
 
     // ─── Private Helpers ─────────────────────────────────────────────────────
